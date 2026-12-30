@@ -3,6 +3,7 @@
 #import "demo_target.h"
 #import "krw.h"
 #import "krw_private.h"
+#import "pm_walk.h"
 
 #import <errno.h>
 #import <limits.h>
@@ -80,6 +81,7 @@ typedef struct {
     unsigned rangeCount;
     BOOL rangeCountLoaded;
     KREApertureRange ranges[kKREMaxApertureRanges];
+    KREWalkState walk;
 } KREPMContext;
 
 static volatile uint64_t gKREPMSelfTestWord = 0x4b6e697665734855ULL;
@@ -171,13 +173,14 @@ static BOOL KREPMLoadApertureRanges(KREPMContext *context, NSString **error) {
     return YES;
 }
 
-static BOOL KREPMMapPhysical(KREPMContext *context, uint64_t physical,
-                             uint64_t *alias, NSString **error) {
-    if (!physical || (physical & kKREPageMask) != 0 ||
-        (physical >> 48) != 0) {
+static BOOL KREPMMapPhysicalAny(KREPMContext *context, uint64_t physical,
+                                uint64_t *alias, NSString **error) {
+    if (!physical || (physical >> 48) != 0) {
         return KREPMFail(error, [NSString stringWithFormat:
-            @"physical address 0x%016llx is not a 16 KiB page", physical]);
+            @"physical address 0x%016llx is invalid", physical]);
     }
+    uint64_t pagePhysical = physical & ~kKREPageMask;
+    uint64_t pageOffset = physical & kKREPageMask;
     if (!KREPMLoadApertureRanges(context, error)) return NO;
     for (unsigned index = 0; index < context->rangeCount; ++index) {
         KREApertureRange *range = &context->ranges[index];
@@ -211,11 +214,12 @@ static BOOL KREPMMapPhysical(KREPMContext *context, uint64_t physical,
             return KREPMFail(error,
                 @"physical-aperture range bounds are invalid");
         }
-        if (physical < range->physicalStart || physical >= end) continue;
+        if (pagePhysical < range->physicalStart || pagePhysical >= end) continue;
         uint64_t mapped = 0;
         if (__builtin_add_overflow(range->virtualStart,
-                                   physical - range->physicalStart,
+                                   pagePhysical - range->physicalStart,
                                    &mapped) ||
+            __builtin_add_overflow(mapped, pageOffset, &mapped) ||
             !KREPMIsMappingPointer(mapped, context->vaBits)) {
             return KREPMFail(error,
                 @"physical-aperture alias is outside the kernel space");
@@ -225,40 +229,86 @@ static BOOL KREPMMapPhysical(KREPMContext *context, uint64_t physical,
     }
     return KREPMFail(error, [NSString stringWithFormat:
         @"physical page 0x%016llx is absent from the aperture ranges",
-        physical]);
+        pagePhysical]);
+}
+
+static BOOL KREPMMapPhysical(KREPMContext *context, uint64_t physical,
+                             uint64_t *alias, NSString **error) {
+    if (!physical || (physical & kKREPageMask) != 0) {
+        return KREPMFail(error, [NSString stringWithFormat:
+            @"physical address 0x%016llx is not a 16 KiB page", physical]);
+    }
+    return KREPMMapPhysicalAny(context, physical, alias, error);
+}
+
+static BOOL KREPMAddRoot(KREPMContext *context, uint64_t candidate) {
+    if (!candidate || !KREPMIsMappingPointer(candidate, context->vaBits)) {
+        return NO;
+    }
+    return krewalk_add_root(&context->walk, candidate) == 0;
 }
 
 static BOOL KREPMResolveRoot(KREPMContext *context, uint64_t task,
-                             uint64_t *rootVA, NSString **error) {
-    uint64_t map = 0, pmap = 0, rawRootVA = 0, rootPhysical = 0;
+                             NSString **error) {
+    uint64_t map = 0, pmap = 0, rawRootVA = 0, rawRootPA = 0;
     if (!KREPMReadPointer(task + kKRETaskMapOffset, context->vaBits, &map) ||
         !KREPMReadPointer(map + kKREVMMapPmapOffset, context->vaBits, &pmap) ||
         !KREPMRead64(pmap + kKREPmapRootVAOffset, &rawRootVA) ||
-        !KREPMRead64(pmap + kKREPmapRootPAOffset, &rootPhysical)) {
+        !KREPMRead64(pmap + kKREPmapRootPAOffset, &rawRootPA)) {
         return KREPMFail(error, [NSString stringWithFormat:
             @"task 0x%016llx map/pmap root did not resolve", task]);
     }
-    uint64_t rootVirtual = KREPMMappingPointer(rawRootVA, context->vaBits);
-    if (!KREPMIsMappingPointer(rootVirtual, context->vaBits) ||
-        !rootPhysical || (rootPhysical & kKREPageMask) != 0 ||
-        (rootVirtual & kKREPageMask) != 0) {
+    if (!rawRootVA && !rawRootPA) {
+        return KREPMFail(error, @"pmap root is empty");
+    }
+    krewalk_state_init(&context->walk, context->vaBits);
+
+    // Candidate 1: stored root VA normalized for 42-bit top-byte tags while
+    // preserving the tag (or kept verbatim when it is an aperture pointer).
+    // On 42-bit MTE kernels this pointer can carry low offset bits such as
+    // 0x3800; the walk uses it as the table base exactly as stored.
+    if (rawRootVA) {
+        uint64_t rootVirtual = KREPMMappingPointer(rawRootVA, context->vaBits);
+        KREPMAddRoot(context, rootVirtual);
+    }
+    // Candidate 2: PTOV/aperture alias of the raw root PA. The raw PA may not
+    // be 16 KiB aligned; mapping it preserves the low offset so reads land at
+    // the same bytes as the original mapping (lara-f2 krw_ptov(root_pa)).
+    if (rawRootPA) {
+        uint64_t physicalAlias = 0;
+        if (KREPMMapPhysicalAny(context, rawRootPA, &physicalAlias, NULL)) {
+            KREPMAddRoot(context, physicalAlias);
+        }
+    }
+    // Candidate 3: PTOV alias of the 16 KiB-aligned root PA page
+    // (lara-f2 krw_ptov(root_pa & 0x0000ffffffffc000)).
+    if (rawRootPA) {
+        uint64_t pageAlias = 0;
+        if (KREPMMapPhysical(context, rawRootPA & kKRETableMask, &pageAlias,
+                             NULL)) {
+            KREPMAddRoot(context, pageAlias);
+        }
+    }
+    if (context->walk.root_count == 0) {
         return KREPMFail(error, [NSString stringWithFormat:
             @"pmap root is invalid raw=0x%016llx pa=0x%016llx",
-            rawRootVA, rootPhysical]);
+            rawRootVA, rawRootPA]);
     }
-    *rootVA = rootVirtual;
     return YES;
 }
 
 static BOOL KREPMResolveContext(pid_t pid, const RCDemoLayout *layout,
                                 KREPMContext *context, uint64_t *taskOut,
-                                uint64_t *mapOut, uint64_t *rootVAOut,
-                                NSString **error) {
+                                uint64_t *mapOut, NSString **error) {
     if (!krw_is_ready()) {
         return KREPMFail(error, @"KRW is not initialized");
     }
     if (!layout || RCDemoCurrentTarget() == RCDemoTargetUnsupported) {
         return KREPMFail(error, @"target layout is not resolved");
+    }
+    if (pid <= 0) {
+        return KREPMFail(error,
+            @"kernel_task (pid 0) has no user address space; attach an app process such as SpringBoard or the game");
     }
     if (layout->kernel_va_bits != 42) {
         return KREPMFail(error,
@@ -287,71 +337,43 @@ static BOOL KREPMResolveContext(pid_t pid, const RCDemoLayout *layout,
         return KREPMFail(error, [NSString stringWithFormat:
             @"physical aperture is unavailable: %@", krw_last_error()]);
     }
-    uint64_t rootVA = 0;
-    if (!KREPMResolveRoot(context, task, &rootVA, error)) return NO;
+    if (!KREPMResolveRoot(context, task, error)) return NO;
     if (taskOut) *taskOut = task;
     if (mapOut) *mapOut = map;
-    if (rootVAOut) *rootVAOut = rootVA;
     return YES;
 }
 
-static BOOL KREPMTranslate(KREPMContext *context, uint64_t rootVA,
-                           uint64_t va, uint64_t *physical, NSString **error) {
-    static const unsigned shifts[3] = {36, 25, 14};
-    const uint64_t indexMasks[3] = {
-        context->vaBits == 42 ? UINT64_C(0x3f) : UINT64_C(0x7),
-        UINT64_C(0x7ff),
-        UINT64_C(0x7ff),
-    };
-    uint64_t table = rootVA;
-    for (unsigned level = 0; level < 3; ++level) {
-        uint64_t index = (va >> shifts[level]) & indexMasks[level];
-        uint64_t entry = table + index * 8;
-        uint64_t leaf = 0;
-        if (!KREPMRead64(entry, &leaf)) {
-            return KREPMFail(error, [NSString stringWithFormat:
-                @"page-table entry read failed at level %u for 0x%016llx",
-                level, va]);
-        }
-        uint64_t kind = leaf & 3ULL;
-        if (level == 1 && kind == 1) {
-            // 32 MiB block descriptor in the 16 KiB granule page table.
-            uint64_t base = leaf & kKREBlockMask;
-            if (!base) {
-                return KREPMFail(error, [NSString stringWithFormat:
-                    @"page-table block descriptor is empty for 0x%016llx",
-                    va]);
-            }
-            *physical = base | (va & kKREBlockOffsetMask);
-            return YES;
-        }
-        if (kind != 3) {
-            return KREPMFail(error, [NSString stringWithFormat:
-                @"page-table entry at level %u is invalid (0x%016llx) for 0x%016llx",
-                level, leaf, va]);
-        }
-        if (level < 2) {
-            uint64_t childPhysical = leaf & kKRETableMask;
-            uint64_t childTable = 0;
-            if (!KREPMMapPhysical(context, childPhysical, &childTable,
-                                  error)) {
-                return NO;
-            }
-            table = childTable;
-        } else {
-            uint64_t pagePhysical = leaf & kKRETableMask;
-            if (!pagePhysical) {
-                return KREPMFail(error, [NSString stringWithFormat:
-                    @"page-table leaf is empty for 0x%016llx", va]);
-            }
-            *physical = pagePhysical | (va & kKREPageMask);
-            return YES;
-        }
-    }
-    return KREPMFail(error, @"page-table walk exceeded three levels");
+static uint64_t KREPMWalkRead64(void *rawContext, uint64_t address,
+                                uint64_t *value) {
+    (void)rawContext;
+    return KREPMRead64(address, value) ? 1 : 0;
 }
 
-static BOOL KREPMReadRangeWithContext(KREPMContext *context, uint64_t rootVA,
+static int KREPMWalkMapPhysical(void *rawContext, uint64_t physical,
+                                uint64_t *alias) {
+    KREPMContext *context = rawContext;
+    return KREPMMapPhysicalAny(context, physical, alias, NULL) ? 0 : -1;
+}
+
+static BOOL KREPMTranslate(KREPMContext *context, uint64_t va,
+                           uint64_t *physical, NSString **error) {
+    KREWalkOps ops = {
+        .read64 = KREPMWalkRead64,
+        .map_physical = KREPMWalkMapPhysical,
+        .ctx = context,
+    };
+    uint64_t result = 0;
+    int status = krewalk_translate(&context->walk, &ops, va, &result);
+    if (status != KREWALK_OK) {
+        return KREPMFail(error, [NSString stringWithFormat:
+            @"page-table walk failed for 0x%016llx: %s", va,
+            krewalk_error_string(status)]);
+    }
+    *physical = result;
+    return YES;
+}
+
+static BOOL KREPMReadRangeWithContext(KREPMContext *context,
                                       uint64_t address, size_t length,
                                       void *output, NSString **error) {
     uint8_t *bytes = output;
@@ -364,7 +386,7 @@ static BOOL KREPMReadRangeWithContext(KREPMContext *context, uint64_t rootVA,
         if (chunk > room) chunk = room;
         uint64_t physical = 0, pageAlias = 0;
         NSString *stepError = nil;
-        if (!KREPMTranslate(context, rootVA, va, &physical, &stepError) ||
+        if (!KREPMTranslate(context, va, &physical, &stepError) ||
             !KREPMMapPhysical(context, physical & ~kKREPageMask, &pageAlias,
                               &stepError)) {
             if (error) *error = stepError ?: @"page translation failed";
@@ -383,7 +405,7 @@ static BOOL KREPMReadRangeWithContext(KREPMContext *context, uint64_t rootVA,
     return YES;
 }
 
-static BOOL KREPMWriteRangeWithContext(KREPMContext *context, uint64_t rootVA,
+static BOOL KREPMWriteRangeWithContext(KREPMContext *context,
                                        uint64_t address, const void *input,
                                        size_t length, NSString **error) {
     const uint8_t *bytes = input;
@@ -397,7 +419,7 @@ static BOOL KREPMWriteRangeWithContext(KREPMContext *context, uint64_t rootVA,
         if (chunk > room) chunk = room;
         uint64_t physical = 0, pageAlias = 0;
         NSString *stepError = nil;
-        if (!KREPMTranslate(context, rootVA, va, &physical, &stepError) ||
+        if (!KREPMTranslate(context, va, &physical, &stepError) ||
             !KREPMMapPhysical(context, physical & ~kKREPageMask, &pageAlias,
                               &stepError)) {
             if (error) *error = stepError ?: @"page translation failed";
@@ -459,13 +481,12 @@ BOOL KREPMRead(pid_t pid, uint64_t address, size_t length, NSData **output,
     }
     const RCDemoLayout *layout = RCDemoCurrentLayout();
     KREPMContext context;
-    uint64_t rootVA = 0;
-    if (!KREPMResolveContext(pid, layout, &context, NULL, NULL, &rootVA,
+    if (!KREPMResolveContext(pid, layout, &context, NULL, NULL,
                              error)) return NO;
 
     NSMutableData *data = [NSMutableData dataWithLength:length];
     if (!data) return KREPMFail(error, @"allocation failed");
-    if (!KREPMReadRangeWithContext(&context, rootVA, address, length,
+    if (!KREPMReadRangeWithContext(&context, address, length,
                                    data.mutableBytes, error)) return NO;
     if (output) *output = [data copy];
     return YES;
@@ -494,10 +515,9 @@ BOOL KREPMWrite(pid_t pid, uint64_t address, NSData *data, NSString **error) {
     }
     const RCDemoLayout *layout = RCDemoCurrentLayout();
     KREPMContext context;
-    uint64_t rootVA = 0;
-    if (!KREPMResolveContext(pid, layout, &context, NULL, NULL, &rootVA,
+    if (!KREPMResolveContext(pid, layout, &context, NULL, NULL,
                              error)) return NO;
-    return KREPMWriteRangeWithContext(&context, rootVA, address, data.bytes,
+    return KREPMWriteRangeWithContext(&context, address, data.bytes,
                                       length, error);
 }
 
@@ -508,8 +528,7 @@ void KREPMReadBatch(pid_t pid, const uint64_t *addresses, size_t count,
     if (count == 0 || size == 0 || size > 8 || !krw_is_ready()) return;
     const RCDemoLayout *layout = RCDemoCurrentLayout();
     KREPMContext context;
-    uint64_t rootVA = 0;
-    if (!KREPMResolveContext(pid, layout, &context, NULL, NULL, &rootVA,
+    if (!KREPMResolveContext(pid, layout, &context, NULL, NULL,
                              NULL)) return;
     for (size_t i = 0; i < count; ++i) {
         uint64_t address = addresses[i];
@@ -518,7 +537,7 @@ void KREPMReadBatch(pid_t pid, const uint64_t *addresses, size_t count,
             address < 0x1000 || end > kKREUserVAMax) continue;
         uint8_t *destination = output8 + i * 8;
         memset(destination, 0, 8);
-        if (KREPMReadRangeWithContext(&context, rootVA, address, size,
+        if (KREPMReadRangeWithContext(&context, address, size,
                                       destination, NULL)) {
             ok[i] = 1;
         }
@@ -674,8 +693,8 @@ KRERegions(pid_t pid, NSString **error) {
     }
     const RCDemoLayout *layout = RCDemoCurrentLayout();
     KREPMContext context;
-    uint64_t map = 0, rootVA = 0;
-    if (!KREPMResolveContext(pid, layout, &context, NULL, &map, &rootVA,
+    uint64_t map = 0;
+    if (!KREPMResolveContext(pid, layout, &context, NULL, &map,
                              error)) return nil;
     NSArray<NSDictionary<NSString *, id> *> *regions = nil;
     if (!KREReadRegions(&context, map, &regions, error)) return nil;
@@ -950,8 +969,8 @@ static BOOL KREScanRun(pid_t pid, KREValueType type, const uint8_t *pattern,
              regionsConsidered = 0;
     const RCDemoLayout *layout = RCDemoCurrentLayout();
     KREPMContext context;
-    uint64_t map = 0, rootVA = 0;
-    if (!KREPMResolveContext(pid, layout, &context, NULL, &map, &rootVA,
+    uint64_t map = 0;
+    if (!KREPMResolveContext(pid, layout, &context, NULL, &map,
                              error)) return NO;
 
     if (previous) {
@@ -962,7 +981,7 @@ static BOOL KREScanRun(pid_t pid, KREValueType type, const uint8_t *pattern,
             const KREScanEntry *entry = &previous->entries[i];
             uint8_t current[8] = {0};
             NSString *stepError = nil;
-            if (!KREPMReadRangeWithContext(&context, rootVA, entry->address,
+            if (!KREPMReadRangeWithContext(&context, entry->address,
                                            valueSize, current, &stepError)) {
                 pagesSkipped++;
                 continue;
@@ -1031,7 +1050,7 @@ static BOOL KREScanRun(pid_t pid, KREValueType type, const uint8_t *pattern,
                     break;
                 }
                 NSString *chunkError = nil;
-                if (KREPMReadRangeWithContext(&context, rootVA, cursor, chunk,
+                if (KREPMReadRangeWithContext(&context, cursor, chunk,
                                               chunkBuffer, &chunkError)) {
                     bytesScanned += chunk;
                     pagesRead += (chunk + kKREPageSize - 1) / kKREPageSize;
@@ -1071,7 +1090,7 @@ static BOOL KREScanRun(pid_t pid, KREValueType type, const uint8_t *pattern,
                             break;
                         }
                         NSString *pageError = nil;
-                        if (KREPMReadRangeWithContext(&context, rootVA, pagePos,
+                        if (KREPMReadRangeWithContext(&context, pagePos,
                                                       pageLen, chunkBuffer,
                                                       &pageError)) {
                             bytesScanned += pageLen;

@@ -39,6 +39,8 @@ app_files = [
     ("engine_process.m", "engine_process.m", "sourcecode.c.objc"),
     ("engine_script.h", "engine_script.h", "sourcecode.c.h"),
     ("engine_script.m", "engine_script.m", "sourcecode.c.objc"),
+    ("pm_walk.h", "pm_walk.h", "sourcecode.c.h"),
+    ("pm_walk.c", "pm_walk.c", "sourcecode.c.c"),
     ("h5gg_engine.h", "h5gg_engine.h", "sourcecode.c.h"),
     ("h5gg_engine.m", "h5gg_engine.m", "sourcecode.c.objc"),
     ("web_shell.h", "web_shell.h", "sourcecode.c.h"),
@@ -59,8 +61,8 @@ for key, path, ftype in app_files:
 
 app_source_keys = [
     "engine_bridge.m", "engine_log.m", "engine_mem.m", "engine_process.m",
-    "engine_script.m", "h5gg_engine.m", "web_shell.m", "mcp_server.m",
-    "demo_target.m", "KRWEngineApp.swift",
+    "engine_script.m", "pm_walk.c", "h5gg_engine.m", "web_shell.m",
+    "mcp_server.m", "demo_target.m", "KRWEngineApp.swift",
     "EngineModel.swift", "ContentView.swift",
 ]
 for key in app_source_keys:
@@ -446,7 +448,7 @@ common_target_settings = {
         "$(SRCROOT)/third_party/partial/include",
     ],
     "INFOPLIST_FILE": "app/info.plist",
-    "MARKETING_VERSION": "0.1",
+    "MARKETING_VERSION": "0.3",
     "OTHER_LDFLAGS": ["$(inherited)", "-lcompression", "-lz"],
     "PRODUCT_BUNDLE_IDENTIFIER": "com.shafuneko.krwengine",
     "PRODUCT_NAME": "KRWEngine",

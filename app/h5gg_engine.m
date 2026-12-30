@@ -1501,6 +1501,8 @@ static id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
         for (NSDictionary<NSString *, id> *process in list) {
             NSString *name = process[@"name"] ?: @"?";
             NSNumber *pid = process[@"pid"] ?: @0;
+            // kernel_task (pid 0) has no user pmap and is never a valid target.
+            if ([pid intValue] <= 0) continue;
             if (filter.length &&
                 ![name isEqualToString:filter] &&
                 ![name localizedCaseInsensitiveContainsString:filter]) {
@@ -1513,7 +1515,10 @@ static id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
     if ([cmd isEqualToString:@"h5gg.setTargetProc"]) {
         if (!KREExploitReady()) return @NO;
         NSInteger pid = (NSInteger)KREH5GGNumberArg(args, 0);
-        if (pid <= 1) return @NO;
+        if (pid <= 0) {
+            KRELogWrite(@"[h5gg] kernel_task (pid 0) is not supported; select an app process such as SpringBoard or the game");
+            return @NO;
+        }
         NSString *error = nil;
         NSArray<NSDictionary<NSString *, id> *> *list =
             KRESnapshotProcesses(&error);

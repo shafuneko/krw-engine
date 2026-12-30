@@ -464,6 +464,10 @@ static NSDictionary *KREMCPToolResult(NSString *toolName,
         }
         int pid = [match[@"pid"] intValue];
         NSString *foundName = match[@"name"] ?: @"?";
+        if (pid <= 0) {
+            *isErrorOut = YES;
+            return KREMCPText(@"kernel_task (pid 0) is not supported; attach an app process such as SpringBoard or the game", YES);
+        }
         KREH5GGClearResults();
         KRESetAttachedProcess((pid_t)pid, foundName);
         return KREMCPText(KREMCPJSONString(@{@"pid": @(pid),

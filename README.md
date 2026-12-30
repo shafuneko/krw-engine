@@ -1,6 +1,6 @@
 # KRW Engine
 
-非脱獄 iOS 27 向けの汎用チートエンジン（H5GG ライクなメモリエディタ / モッドエンジン）v0.2。
+非脱獄 iOS 27 向けの汎用チートエンジン（H5GG ライクなメモリエディタ / モッドエンジン）v0.3。
 H5GG の JB 版が dylib インジェクションで行っていることを、[Terminus](https://github.com/Revealer-team/Terminus)
 の kernel R/W で非 JB のまま実現する「H5GG 外部版」。GPL-3.0（上流 Terminus の license / credits を保持）。
 UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide）の HTML5 UI と
@@ -12,6 +12,22 @@ UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide�
 - Deployment target: iOS 16.0 / `ARCHS = arm64e`
 - 対応想定: iOS 27.0–27.2.1 の ANE primitive（上流 Terminus と同じ）。iPhone 18,3 / 24B156 は上流の
   ハードウェア検証済みリストには無いが、上流は実行時導出方式なので動く想定（**実機未検証**、後述）。
+
+## v0.3 での修正（実機ログ起点）
+
+- 実機ログで Terminus exploit 自体は成功（KASLR slide/base 復旧、socket carrier、Duo layout、
+  allproc 369–371 件）していたが、v0.1 の pm 読み出しが
+  `pmap root is invalid raw=0xfffffdf137133800 pa=0x0000010145243800` で失敗していた。
+  42-bit wide-VA + MTE では root VA に top-byte tag / aperture 表現と下位オフセットが入り、
+  root PA も 16 KiB アラインでない生値になるため、v0.1 の「root VA/PA は 16 KiB アライン」検証が
+  誤って弾いていた。
+- v0.3 で pmap walk を lara-f2 相当に修正: root VA の 42-bit タグ保持正規化、raw root PA の
+  PTOV/aperture 変換（下位オフセット保持）と page-align 版の複数候補、L1 インデックス mask
+  `0x3f` / `0x07` の両方の試行、成功ペアのキャッシュ。次段テーブルも PA→aperture VA 変換経由で読む。
+- kernel_task (pid 0) は対象外として、H5GG のプロセス一覧から除外し、MCP attach / pm_read /
+  regions は「kernel_task はユーザ pmap を持たない」と明確に返すようにした。
+- オフラインのモック page table による単体テスト（`_tools/pm_walk_test.c`）を追加し、
+  GitHub Actions で Xcode ビルド前に実行する。
 
 ## 安全方針（必ず守る制約）
 
@@ -216,6 +232,7 @@ GitHub Actions（`.github/workflows/build.yml`）:
 
 - `push`（main）/ `pull_request` / `workflow_dispatch` で `macos-latest`（Xcode 26.6 / iOS 26.5 SDK）
   が Release ビルド（`CODE_SIGNING_ALLOWED=NO`）→ `Payload/KRWEngine.app` を zip → `KRWEngine.ipa`。
+  ビルド前にホスト単体テスト `clang ... app/pm_walk.c _tools/pm_walk_test.c` を実行する。
 - artifact: `KRWEngine-ipa`（`KRWEngine.ipa` と `KRWEngine.ipa.sha256`）。
 - main push 時は GitHub Release `main-latest` を作成/更新し、`KRWEngine.ipa` と SHA256 を asset 添付
   （旧アプリ名の古い asset が残っていれば削除する）。
@@ -259,12 +276,24 @@ copyout サイズ（104 words = 0x1a0 bytes）と異なる。そのため `sourc
 
 ## 実機検証状況（重要）
 
-このリポジトリの作業環境は Windows で実機・Xcode が無いため、**GitHub Actions でコンパイルと
-IPA 生成が成功すること以外はすべて未検証**。以下はオーナーが実機で確認する項目:
+オーナー実機（iPhone 18,3 / iOS 27.2.1 24B156、KRW Engine 0.1）のログで以下を確認済み:
 
-- iPhone 18,3 / iOS 27.2.1 (24B156) での KASLR 復旧・ANE exploit・socket carrier 確立
-  （上流 Terminus の検証済み機種リストに無いため最初の確認点。上流は実行時導出方式で、
-  24B156 は他機種で検証済み）。
+- Terminus exploit 成功: KASLR slide=`0x31bd8000`、base=`0xfffffe0038be4000`、
+  `carrier=socket`、`layout resolved: target=duo kernel_va_bits=42`、allproc で 369–371
+  プロセス列挙 OK。
+- v0.1 の pm 読み出しは `pm self-test FAIL: pm_read self-test failed: pmap root is invalid
+  raw=0xfffffdf137133800 pa=0x0000010145243800` で Regions / Read Memory が失敗していた。
+  v0.3 で上記の通り pmap walk を修正し、ホスト単体テストは CI で実行している。
+  **v0.3 の実機での `pm self-test PASS` / H5GG 動作はまだ未確認**。
+- kernel_task (pid=0) を選択すると `RemoteCall layout is not ready` と出ていたのは
+  `RCDemoResolveProcByPID` が pid<=0 を弾いていたため。v0.3 で明確なメッセージに変更し、
+  H5GG のプロセス一覧からも除外した。
+
+このリポジトリの作業環境は Windows で実機・Xcode が無いため、**GitHub Actions でのコンパイル・
+単体テスト・IPA 生成以外は未検証**。以下はオーナーが実機で確認する項目:
+
+- v0.3 での `pm self-test PASS`（`pm_read` own process）、vm_map リージョン列挙、任意プロセスの
+  ユーザー VA 読み書き。
 - `pm_read` / `pm_write` セルフテストと、ゲーム/SpringBoard のユーザー VA 読み書き。特に
   physical aperture 経由の **書き込み** は上流が read のみ検証していた経路なので readback 検証が
   通るか要確認。失敗時は Log の `pm self-test FAIL: ...` を参照。
@@ -305,6 +334,23 @@ IPA 生成が成功すること以外はすべて未検証**。以下はオー�
     `VM_PROT_READ=1`, `WRITE=2`, `EXECUTE=4`）、wired_count 0x3C。
   - リストは `&map->hdr.links`（map+0x18）を sentinel とする循環リスト。`KREReadRegions` は
     nentries 上限・start<end・範囲上限を検証し、不正なら fail closed。
+- **42-bit pmap root / page-table walk（v0.3 修正、実機ログ起点）**: 実機ログの pmap root は
+  raw VA `0xfffffdf137133800`（aperture prefix `0xfffffd` + 下位 `0x3800`）、raw PA
+  `0x0000010145243800`（16 KiB アラインでない）だった。v0.1 のコードは root VA/PA に低ビット 0 を
+  要求していたため fail closed していた。v0.3 の `app/pm_walk.c` + `engine_mem.m` は:
+  - root VA を 42-bit タグ保持で正規化（aperture pointer はそのまま、通常 kernel pointer は
+    bits 59:56 の MTE tag を保持して canonical 化）。
+  - root 候補を最大 4 つ: 正規化 root VA、PTOV/aperture alias of raw root PA（下位オフセット保持）、
+    PTOV alias of `(raw root PA & 0x0000ffffffffc000)`。各候補で L1 mask `0x3f` → `0x07` の順に試す。
+  - 次段 (L2/L3) は TTE の PA を 16 KiB マスクし、aperture テーブル
+    （`krw_physical_aperture_globals` の count/table、entry stride 0x18）で PA→VA 変換してから読む。
+    L2 の 32 MiB block descriptor にも対応。成功した `(root, mask)` はコンテキスト内にキャッシュ。
+  - `_tools/pm_walk_test.c` がモック page table で、aperture root VA + 下位 0x3800、unaligned root PA の
+    ptov、L1 mask `0x3f→0x7` フォールバック、複数 root フォールバック、block descriptor、不正 entry、
+    39-bit mask、キャッシュ経路を検証する（GitHub Actions で Xcode ビルド前に実行）。
+  - それでも失敗する場合は Log の `page-table walk failed for 0x...: <reason>` を確認。root 候補が
+    全て不正なら `pmap root is invalid raw=... pa=...`、次段の PA が aperture range に無ければ
+    `page-table page could not be mapped` になる。
 - H5GG の検索は H5GG 本家 `MemScan.h` と同じく **VM_PROT_WRITE を持つリージョン**を対象にし、
   値サイズへアラインしたオフセットのみ走査する。予算・タイムアウト・候補上限で打ち切った場合は
   `truncated`（MCP）またはログの `(incomplete: budget/time/cap)` で分かる。
@@ -334,6 +380,7 @@ app/
   engine_log.[hm]               ログ + Documents/krw-engine.log
   engine_process.[hm]           allproc / pid hash プロセス列挙
   engine_mem.[hm]               pm_read/pm_write・vm_map リージョン・aperture・batch read
+  pm_walk.[ch]                  42-bit pmap root 候補 / L1 mask 0x3f・0x7 / 3 レベル walk（ホスト単体テスト可能）
   engine_script.[hm]            （v0.1 の JSC スクリプトブリッジ。本ビルドでは未使用）
   h5gg_engine.[hm]              H5GG 互換 h5gg.* エンジン（Terminus バックエンド）
   web_shell.[hm]                WKWebView シェル + prompt 同期ブリッジ + h5gg JS 注入
@@ -349,6 +396,7 @@ third_party/partial/            MIT
 resources/                      HWX テンプレート 12 個
 _tools/gen_xcodeproj.py         pbxproj 生成スクリプト（開発用）
 _tools/mcp_client.py            実機向け MCP 疎通クライアント（開発用）
+_tools/pm_walk_test.c           pmap walk のホスト単体テスト（CI で実行）
 .github/workflows/build.yml     ビルド + IPA + Release
 ```
 

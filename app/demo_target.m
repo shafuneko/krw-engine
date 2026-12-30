@@ -428,8 +428,12 @@ const RCDemoLayout *RCDemoCurrentLayout(void)
 
 BOOL RCDemoResolveProcByPID(pid_t pid, uint64_t *proc, NSString **error)
 {
-    if (!gLayoutReady || pid <= 0 || !proc) {
+    if (!gLayoutReady) {
         return RCFail(error, @"RemoteCall layout is not ready");
+    }
+    if (pid <= 0 || !proc) {
+        return RCFail(error,
+            @"kernel_task (pid 0) has no user pmap; select an app process such as SpringBoard or the game");
     }
     return RCResolveProc(&gLayout, pid, proc, error);
 }
