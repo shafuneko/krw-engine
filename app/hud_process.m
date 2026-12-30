@@ -125,6 +125,11 @@ HudWalkAllProc(const RCDemoLayout *layout) {
             prevPid > 99999) {
             break;
         }
+        // The list head's le_prev points at &allproc, whose following bytes
+        // can look like a plausible PID. Require a printable proc name so the
+        // sentinel is never accepted as a process entry.
+        NSString *prevName = HudProcReadName(layout, prev);
+        if (!prevName.length || [prevName isEqualToString:@"?"]) break;
         head = prev;
     }
 

@@ -88,6 +88,9 @@ final class AppModel: ObservableObject {
         workQueue.async { [weak self] in
             let ok = HudRunExploit { line in
                 HudLogWrite(line)
+                if let phase = AppModel.exploitPhaseText(for: line) {
+                    DispatchQueue.main.async { self?.phaseText = phase }
+                }
             }
             let summary = HudExploitSummary()
             let device = HudDeviceSummary()
@@ -108,6 +111,20 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    private static func exploitPhaseText(for line: String) -> String? {
+        let lower = line.lowercased()
+        if lower.contains("kaslr") { return line }
+        if lower.contains("krw ready") {
+            return "Kernel R/W active — resolving live layout…"
+        }
+        if lower.contains("layout resolved") {
+            return "Layout resolved — running process-memory self-test…"
+        }
+        if lower.contains("pm self-test") { return line }
+        if lower.contains("exploit flow complete") { return "Done" }
+        return nil
     }
 
     func stopExploit() {
@@ -202,7 +219,7 @@ final class AppModel: ObservableObject {
                 }
             }
             let source = HudProcessSnapshotSource()
-            let errorText = (error as String?) ?? ""
+            let errorText = error.map { $0 as String } ?? ""
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
@@ -277,7 +294,7 @@ final class AppModel: ObservableObject {
                     HudLogWrite(String(line))
                 }
             } else {
-                let message = (error as String?) ?? "unknown error"
+                let message = error.map { $0 as String } ?? "unknown error"
                 status = "Read failed: \(message)"
                 HudLogWrite(
                     "[pm_read] pid=\(pidValue) addr=\(addressText) "
@@ -321,7 +338,7 @@ final class AppModel: ObservableObject {
         workQueue.async { [weak self] in
             var error: NSString? = nil
             let ok = HudWriteMemory(pidValue, address, bytes, &error)
-            let message = (error as String?) ?? "unknown error"
+            let message = error.map { $0 as String } ?? "unknown error"
             let addressText = "0x" + String(address, radix: 16)
             if ok {
                 HudLogWrite(
@@ -367,7 +384,7 @@ final class AppModel: ObservableObject {
             }, { line in
                 HudLogWrite(line)
             }, &error)
-            let message = (error as String?) ?? ""
+            let message = error.map { $0 as String } ?? ""
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
