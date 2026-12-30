@@ -77,6 +77,17 @@ xcodebuild -project KnivesHUD.xcodeproj -scheme KnivesHUD -configuration Release
 unsigned IPA を実機に入れるには、オーナー側のインストール手段（TrollStore 等、Cyanide と同じ
 運用）で署名/インストールする。KS 対象の iPhone 18,3 (24B156) は iOS 27.2.1。
 
+### Xcode 26.5 SDK との差分（ビルド用の調整）
+
+上流 Terminus は Xcode 27.2（iOS 27 SDK）前提で、`HOST_VM_INFO64_COUNT == 0x68` /
+`sizeof(vm_statistics64_data_t) == 0x1a0` を static assert している。GitHub の `macos-latest` は
+Xcode 26.6 / iOS 26.5 SDK で、この SDK の `vm_statistics64_data_t` は iOS 27 カーネルの
+copyout サイズ（104 words = 0x1a0 bytes）と異なる。そのため `sources/krw/krw_internal.h` に
+カーネル固定値 `KRWHostVMInfo64Count = 0x68` / `KRWHostVMInfo64Bytes = 0x1a0` を定義し、
+`krw_ane_read.m` / `krw_bulk.m` は SDK の `HOST_VM_INFO64_COUNT` や構造体サイズではなく
+その明示バッファ（0x1a0 bytes、count 0x68）で `host_statistics64` を呼ぶよう変更している。
+対象カーネルは iOS 27.2.1 (24B156) なので、実行時の copyout レイアウトは上流と同じ。
+
 ## 使い方
 
 1. アプリ起動 → **Exploit** タブ → **Run Exploit**。初回は kernelcache ダウンロードのため
