@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import SwiftUI
 import UIKit
+import AVFoundation
 
 final class EngineModel: ObservableObject {
     @Published var ready = false
@@ -28,6 +29,10 @@ final class EngineModel: ObservableObject {
     @Published var overlayEnabled = false
     @Published var overlayStatus = ""
 
+    // Background keep-alive (UIBackgroundModes audio + silent AVAudioPlayer)
+    @Published var keepAliveEnabled = false
+    @Published var keepAliveStatus = "OFF (KRW deinit in background)"
+
     @Published var showSettings = false
     @Published var logLines: [String] = []
 
@@ -36,6 +41,7 @@ final class EngineModel: ObservableObject {
     private var logObserver: NSObjectProtocol?
     private var attachObserver: NSObjectProtocol?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var audioPlayer: AVAudioPlayer?
 
     init() {
         deviceSummary = KREDeviceSummary()
@@ -66,6 +72,8 @@ final class EngineModel: ObservableObject {
         if let attachObserver {
             NotificationCenter.default.removeObserver(attachObserver)
         }
+        audioPlayer?.stop()
+        audioPlayer = nil
     }
 
     func refreshLogs() {
@@ -285,6 +293,89 @@ final class EngineModel: ObservableObject {
         }
     }
 
+    // MARK: - Background keep-alive
+
+    func setKeepAlive(_ enabled: Bool) {
+        if enabled {
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(
+                    .playback, mode: .default, options: [.mixWithOthers])
+                try session.setActive(true)
+                let data = EngineModel.silentWAVData(
+                    sampleRate: 44_100, seconds: 1)
+                let player = try AVAudioPlayer(data: data)
+                player.numberOfLoops = -1
+                player.volume = 0.0
+                player.prepareToPlay()
+                if !player.play() {
+                    throw NSError(domain: "KRWEngine", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: "AVAudioPlayer.play() failed",
+                    ])
+                }
+                audioPlayer = player
+                keepAliveEnabled = true
+                keepAliveStatus =
+                    "ON: KRW, JS loops and HUD stay alive in background"
+                KRELogWrite(
+                    "[keepalive] enabled (audio background mode, mixWithOthers)")
+            } catch {
+                audioPlayer?.stop()
+                audioPlayer = nil
+                keepAliveEnabled = false
+                keepAliveStatus =
+                    "Enable failed: \(error.localizedDescription)"
+                KRELogWrite(
+                    "[keepalive] enable failed: \(error.localizedDescription)")
+            }
+        } else {
+            audioPlayer?.stop()
+            audioPlayer = nil
+            try? AVAudioSession.sharedInstance().setActive(
+                false, options: [.notifyOthersOnDeactivation])
+            keepAliveEnabled = false
+            keepAliveStatus = "OFF (KRW deinit in background)"
+            KRELogWrite("[keepalive] disabled")
+        }
+    }
+
+    private static func silentWAVData(sampleRate: UInt32, seconds: UInt32)
+        -> Data {
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let byteRate = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign = channels * (bitsPerSample / 8)
+        let dataSize = byteRate * seconds
+        var data = Data()
+        func appendString(_ value: String) {
+            data.append(contentsOf: Array(value.utf8))
+        }
+        func appendLE16(_ value: UInt16) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
+        }
+        func appendLE32(_ value: UInt32) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
+        }
+        data.reserveCapacity(Int(44 + dataSize))
+        appendString("RIFF")
+        appendLE32(36 + dataSize)
+        appendString("WAVE")
+        appendString("fmt ")
+        appendLE32(16)
+        appendLE16(1)                 // PCM
+        appendLE16(channels)
+        appendLE32(sampleRate)
+        appendLE32(byteRate)
+        appendLE16(blockAlign)
+        appendLE16(bitsPerSample)
+        appendString("data")
+        appendLE32(dataSize)
+        data.append(Data(count: Int(dataSize)))
+        return data
+    }
+
     // MARK: - Lifecycle
 
     func handleScenePhase(_ phase: ScenePhase) {
@@ -295,6 +386,9 @@ final class EngineModel: ObservableObject {
             refreshAttach()
             exploitSummary = KREExploitSummary()
             deviceSummary = KREDeviceSummary()
+            if keepAliveEnabled, let player = audioPlayer, !player.isPlaying {
+                player.play()
+            }
             if !mcpRunning {
                 mcpEndpoint = KREMCPServer.shared().endpointURL
             }
@@ -302,6 +396,14 @@ final class EngineModel: ObservableObject {
     }
 
     private func handleBackground() {
+        if keepAliveEnabled {
+            if let player = audioPlayer, !player.isPlaying {
+                player.play()
+            }
+            KRELogWrite(
+                "[keepalive] background: keeping KRW, WebView JS loops and HUD alive")
+            return
+        }
         if mcpRunning {
             KREMCPServer.shared().stop()
             mcpRunning = false

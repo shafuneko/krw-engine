@@ -4,6 +4,7 @@
 #import "engine_log.h"
 #import "engine_mem.h"
 #import "engine_process.h"
+#import "hud_engine.h"
 #import "krw.h"
 #import "krw_private.h"
 #import "remotecall/duo_milestone.h"
@@ -27,7 +28,7 @@ static NSObject *KREBridgeLock(void) {
 }
 
 NSString *KREEngineVersion(void) {
-    return @"0.2.0";
+    return @"0.4.0";
 }
 
 void KRESetAttachedProcess(pid_t pid, NSString *name) {
@@ -160,6 +161,7 @@ BOOL KRERunExploit(KRELogBlock log) {
 
 BOOL KREStopExploit(KRELogBlock log) {
     if (!log) log = ^(NSString *line) {};
+    KREHudResetForStop();
     KRESetWriteAccess(NO);
     if (!krw_is_ready()) {
         // A failed initialization can still leave cleanup pending inside KRW.
@@ -271,8 +273,21 @@ static BOOL KREOverlayPreconditions(NSString **error) {
     return YES;
 }
 
+static NSRecursiveLock *KREDuoWorkerLock(void) {
+    static NSRecursiveLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [NSRecursiveLock new];
+        lock.name = @"KRWEngine.duo-worker";
+    });
+    return lock;
+}
+
 BOOL KRESetOverlayEnabled(BOOL enable, void (^progress)(NSInteger),
                           KRELogBlock log, NSString **error) {
+    NSRecursiveLock *workerLock = KREDuoWorkerLock();
+    [workerLock lock];
+    @try {
     if (!log) log = ^(NSString *line) {};
     if (error) *error = nil;
     NSString *reason = nil;
@@ -341,6 +356,75 @@ BOOL KRESetOverlayEnabled(BOOL enable, void (^progress)(NSInteger),
     }
     log([NSString stringWithFormat:@"overlay %@ complete", enable ? @"ON" : @"OFF"]);
     return YES;
+    } @finally {
+        [workerLock unlock];
+    }
+}
+
+BOOL KREHudApply(NSArray<NSDictionary<NSString *, id> *> *primitives,
+                 NSInteger action, NSString **error) {
+    if (error) *error = nil;
+    NSRecursiveLock *workerLock = KREDuoWorkerLock();
+    [workerLock lock];
+    @try {
+        NSString *reason = nil;
+        if (!KREOverlayPreconditions(&reason)) {
+            if (error) *error = reason;
+            return NO;
+        }
+        RCDuoWorkerIOPrepareLocalToken();
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            RCDuoWorkerIOServer();
+        });
+        RCDuoWorkerIO io = {.fd = -1};
+        NSError *ioError = nil;
+        if (!RCDuoWorkerIOConnect(&io, NULL, &ioError)) {
+            if (error) {
+                *error = [NSString stringWithFormat:@"worker connect failed: %@",
+                    ioError.localizedDescription ?: @"unknown error"];
+            }
+            return NO;
+        }
+        if (!krw_duo_attach_worker_io(&io, &ioError)) {
+            if (error) {
+                *error = [NSString stringWithFormat:@"worker attach failed: %@",
+                    ioError.localizedDescription ?: @"unknown error"];
+            }
+            if (!krw_duo_worker_io_quarantined()) {
+                RCDuoWorkerIOQuiesce(&io, NULL);
+                RCDuoWorkerIOClose(&io);
+            }
+            return NO;
+        }
+        BOOL passed = krw_duo_hud_apply(primitives, action,
+            ^(NSString *line) {
+                if ([line containsString:@"FAIL"] ||
+                    [line containsString:@"ERROR"] ||
+                    [line containsString:@"HUD "]) {
+                    KRELogFormat(@"[hud] %@", line);
+                }
+            }, &ioError);
+        krw_duo_detach_worker_io();
+        if (io.fd >= 0 && !krw_duo_worker_io_quarantined()) {
+            RCDuoWorkerIOQuiesce(&io, NULL);
+            RCDuoWorkerIOClose(&io);
+        }
+        if (krw_duo_worker_io_quarantined()) {
+            NSString *quarantineMessage =
+                @"RemoteCall retained unsafe kernel state; keep the app open and reboot";
+            if (error) *error = quarantineMessage;
+            KRELogFormat(@"[hud] %@", quarantineMessage);
+            return NO;
+        }
+        if (!passed) {
+            NSString *message = ioError.localizedDescription ?: @"unknown error";
+            if (error) *error = message;
+            return NO;
+        }
+        return YES;
+    } @finally {
+        [workerLock unlock];
+    }
 }
 
 NSString *KREHexDump(NSData *data, uint64_t baseAddress) {

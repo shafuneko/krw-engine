@@ -95,7 +95,10 @@ def main():
                 "read_memory", "write_memory", "get_value", "set_value",
                 "scan_number", "get_results", "clear_results", "eval_js",
                 "load_html", "load_js", "save_script", "list_scripts",
-                "read_script", "delete_script", "get_ui_html", "get_logs"]
+                "read_script", "delete_script", "get_ui_html", "get_logs",
+                "hud_enable", "hud_disable", "hud_ready", "hud_clear",
+                "hud_box", "hud_text", "hud_line", "hud_commit", "hud_status",
+                "hud_start_loop", "hud_stop_loop"]
     missing = [name for name in required if name not in tools]
     check("tools/list contains all tools", not missing, f"missing={missing}")
 
@@ -150,8 +153,15 @@ def main():
     check("get_logs", status == 200 and result is not None and not result[1],
           f"status={status} result={result}")
 
+    status, _, result = call_tool(args.url, args.token, 15, "hud_ready")
+    check("hud_ready", status == 200 and result is not None and not result[1],
+          f"status={status} result={result}")
+    status, _, result = call_tool(args.url, args.token, 16, "hud_status")
+    check("hud_status", status == 200 and result is not None and not result[1],
+          f"status={status} result={result}")
+
     if args.write:
-        status, _, result = call_tool(args.url, args.token, 15, "write_memory", {
+        status, _, result = call_tool(args.url, args.token, 17, "write_memory", {
             "addr": "0x100000000", "hexdata": "00000000",
         })
         print("write_memory result:", result)

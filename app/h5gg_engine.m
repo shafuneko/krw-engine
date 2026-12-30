@@ -4,7 +4,10 @@
 #import "engine_log.h"
 #import "engine_mem.h"
 #import "engine_process.h"
+#import "hud_engine.h"
 #import "krw.h"
+
+#import <UIKit/UIKit.h>
 
 #import <errno.h>
 #import <mach-o/loader.h>
@@ -1546,6 +1549,90 @@ static id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
     }
     if ([cmd isEqualToString:@"h5gg.setWindowVisible"]) {
         return NSNull.null;
+    }
+    if ([cmd isEqualToString:@"h5gg.hud.enable"]) {
+        BOOL enable = NO;
+        if (args.count > 0) {
+            id value = args[0];
+            if ([value isKindOfClass:NSNumber.class]) enable = [value boolValue];
+            else if ([value isKindOfClass:NSString.class])
+                enable = [value boolValue] ||
+                    [value caseInsensitiveCompare:@"true"] == NSOrderedSame;
+        }
+        NSString *error = nil;
+        if (!KREHudEnable(enable, &error)) {
+            KRELogFormat(@"[h5gg] hud.enable(%d) failed: %@", enable ? 1 : 0,
+                         error ?: @"unknown error");
+        }
+        return @(KREHudEnabled());
+    }
+    if ([cmd isEqualToString:@"h5gg.hud.ready"]) {
+        return @(KREHudReady());
+    }
+    if ([cmd isEqualToString:@"h5gg.hud.clear"]) {
+        KREHudClearStaging();
+        return NSNull.null;
+    }
+    if ([cmd isEqualToString:@"h5gg.hud.box"]) {
+        double x = KREH5GGNumberArg(args, 0);
+        double y = KREH5GGNumberArg(args, 1);
+        double w = KREH5GGNumberArg(args, 2);
+        double h = KREH5GGNumberArg(args, 3);
+        NSString *color = KREH5GGStringArg(args, 4);
+        BOOL hasThickness = args.count > 5 &&
+            ![args[5] isKindOfClass:NSNull.class];
+        double thickness = hasThickness ? KREH5GGNumberArg(args, 5) : 0;
+        return @(KREHudStageBox(x, y, w, h, color, thickness,
+                                hasThickness));
+    }
+    if ([cmd isEqualToString:@"h5gg.hud.text"]) {
+        double x = KREH5GGNumberArg(args, 0);
+        double y = KREH5GGNumberArg(args, 1);
+        NSString *text = KREH5GGStringArg(args, 2);
+        NSString *color = KREH5GGStringArg(args, 3);
+        BOOL hasSize = args.count > 4 &&
+            ![args[4] isKindOfClass:NSNull.class];
+        double size = hasSize ? KREH5GGNumberArg(args, 4) : 0;
+        return @(KREHudStageText(x, y, text, color, size, hasSize));
+    }
+    if ([cmd isEqualToString:@"h5gg.hud.line"]) {
+        double x1 = KREH5GGNumberArg(args, 0);
+        double y1 = KREH5GGNumberArg(args, 1);
+        double x2 = KREH5GGNumberArg(args, 2);
+        double y2 = KREH5GGNumberArg(args, 3);
+        NSString *color = KREH5GGStringArg(args, 4);
+        BOOL hasThickness = args.count > 5 &&
+            ![args[5] isKindOfClass:NSNull.class];
+        double thickness = hasThickness ? KREH5GGNumberArg(args, 5) : 0;
+        return @(KREHudStageLine(x1, y1, x2, y2, color, thickness,
+                                 hasThickness));
+    }
+    if ([cmd isEqualToString:@"h5gg.hud.commit"]) {
+        NSString *error = nil;
+        BOOL ok = KREHudCommit(&error);
+        if (!ok) {
+            KRELogFormat(@"[h5gg] hud.commit failed: %@",
+                         error ?: @"unknown error");
+        }
+        return @(ok);
+    }
+    if ([cmd isEqualToString:@"h5gg.hud.startLoop"]) {
+        NSString *loopId = KREH5GGStringArg(args, 0);
+        double ms = KREH5GGNumberArg(args, 1);
+        NSString *error = nil;
+        BOOL ok = KREHudStartJSLoop(loopId, ms, &error);
+        if (!ok) {
+            KRELogFormat(@"[h5gg] hud.startLoop failed: %@",
+                         error ?: @"unknown error");
+        }
+        return @(ok);
+    }
+    if ([cmd isEqualToString:@"h5gg.hud.stopLoop"]) {
+        return @(KREHudStopLoop(KREH5GGStringArg(args, 0)));
+    }
+    if ([cmd isEqualToString:@"h5gg.hud.getSize"]) {
+        CGSize size = UIScreen.mainScreen.bounds.size;
+        return @{@"width": @(size.width), @"height": @(size.height)};
     }
     if ([cmd isEqualToString:@"krw.status"]) {
         KRWInfo info = krw_info();

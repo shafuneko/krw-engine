@@ -4,6 +4,7 @@
 #import "engine_log.h"
 #import "engine_mem.h"
 #import "engine_process.h"
+#import "hud_engine.h"
 #import "h5gg_engine.h"
 #import "krw.h"
 #import "web_shell.h"
@@ -359,6 +360,53 @@ static NSArray<NSDictionary *> *KREMCPToolDefinitions(void) {
             @{@"tail": @{@"type": @"integer",
                   @"description": @"Number of trailing lines (default 200)"}},
             @[]),
+        KREMCPTool(@"hud_enable",
+            @"Create/show the SpringBoard AXUIPassiveWindow HUD overlay and its 80x80 EXIT respring button (h5gg.hud.enable(true)).",
+            @{}, @[]),
+        KREMCPTool(@"hud_disable",
+            @"Hide the HUD overlay and stop HUD loops (h5gg.hud.enable(false)).",
+            @{}, @[]),
+        KREMCPTool(@"hud_ready",
+            @"Return local HUD readiness state (cheap; no RemoteCall).",
+            @{}, @[]),
+        KREMCPTool(@"hud_clear",
+            @"Clear the staged HUD primitives (does not clear the committed frame until the next hud_commit).",
+            @{}, @[]),
+        KREMCPTool(@"hud_box",
+            @"Stage a rectangle outline in screen points (x,y,w,h, color #RRGGBB/#RRGGBBAA, thickness default 1.5). Call hud_commit to publish.",
+            @{@"x": @{@"type": @"number"}, @"y": @{@"type": @"number"},
+              @"w": @{@"type": @"number"}, @"h": @{@"type": @"number"},
+              @"color": @{@"type": @"string", @"description": @"#RRGGBB or #RRGGBBAA (default #FFFFFF)"},
+              @"thickness": @{@"type": @"number", @"description": @"Line width in pt (default 1.5)"}},
+            @[@"x", @"y", @"w", @"h"]),
+        KREMCPTool(@"hud_text",
+            @"Stage text with top-left at (x,y) in screen points (color default #FFFFFF, size default 12). Call hud_commit to publish.",
+            @{@"x": @{@"type": @"number"}, @"y": @{@"type": @"number"},
+              @"text": @{@"type": @"string"},
+              @"color": @{@"type": @"string", @"description": @"#RRGGBB or #RRGGBBAA (default #FFFFFF)"},
+              @"size": @{@"type": @"number", @"description": @"Font size in pt (default 12)"}},
+            @[@"x", @"y", @"text"]),
+        KREMCPTool(@"hud_line",
+            @"Stage a line segment (x1,y1)-(x2,y2) in screen points (color default #FFFFFF, thickness default 1.5). Call hud_commit to publish.",
+            @{@"x1": @{@"type": @"number"}, @"y1": @{@"type": @"number"},
+              @"x2": @{@"type": @"number"}, @"y2": @{@"type": @"number"},
+              @"color": @{@"type": @"string", @"description": @"#RRGGBB or #RRGGBBAA (default #FFFFFF)"},
+              @"thickness": @{@"type": @"number", @"description": @"Line width in pt (default 1.5)"}},
+            @[@"x1", @"y1", @"x2", @"y2"]),
+        KREMCPTool(@"hud_commit",
+            @"Publish the staged primitives as one HUD frame to the SpringBoard overlay (one Duo RemoteCall session, pooled views, only changed properties sent). Read-only with respect to game memory.",
+            @{}, @[]),
+        KREMCPTool(@"hud_status",
+            @"Return HUD state: ready/enabled, windowClass/windowLevel, staged counts, commit stats, active loops, last error.",
+            @{}, @[]),
+        KREMCPTool(@"hud_start_loop",
+            @"Start a native-timer HUD test pattern loop (crosshair, moving box, HP bar, text, diagonal line) that commits every ms. Requires hud_enable first.",
+            @{@"ms": @{@"type": @"number",
+                  @"description": @"Interval in ms (8..10000, default 500)"}},
+            @[]),
+        KREMCPTool(@"hud_stop_loop",
+            @"Stop a HUD loop by id, or all HUD loops when id is omitted.",
+            @{@"id": @{@"type": @"string"}}, @[]),
     ];
 }
 
@@ -369,6 +417,24 @@ static NSDictionary *KREMCPText(NSString *text, BOOL isError) {
         @"content": @[@{@"type": @"text", @"text": text ?: @""}],
         @"isError": @(isError),
     };
+}
+
+static BOOL KREMCPHasArg(NSDictionary *arguments, NSString *key) {
+    id value = arguments[key];
+    return value != nil && ![value isKindOfClass:NSNull.class];
+}
+
+static double KREMCPDoubleArg(NSDictionary *arguments, NSString *key,
+                              double fallback) {
+    id value = arguments[key];
+    if ([value isKindOfClass:NSNumber.class]) return [value doubleValue];
+    if ([value isKindOfClass:NSString.class]) {
+        NSScanner *scanner = [NSScanner scannerWithString:value];
+        double result = 0;
+        if ([scanner scanDouble:&result] && scanner.isAtEnd) return result;
+        return NAN;
+    }
+    return fallback;
 }
 
 static NSDictionary *KREMCPToolResult(NSString *toolName,
@@ -392,6 +458,7 @@ static NSDictionary *KREMCPToolResult(NSString *toolName,
             @"mcpRunning": @(server.isRunning),
             @"mcpPort": @(server.port),
             @"mcpEndpoint": server.endpointURL ?: @"",
+            @"hud": KREHudStatus(),
         };
         return KREMCPText(KREMCPJSONStringPretty(status), NO);
     }
@@ -779,6 +846,126 @@ static NSDictionary *KREMCPToolResult(NSString *toolName,
         NSArray<NSString *> *slice = [lines subarrayWithRange:
             NSMakeRange(start, lines.count - start)];
         return KREMCPText([slice componentsJoinedByString:@"\n"], NO);
+    }
+    if ([toolName isEqualToString:@"hud_enable"] ||
+        [toolName isEqualToString:@"hud_disable"]) {
+        BOOL enable = [toolName isEqualToString:@"hud_enable"];
+        NSString *error = nil;
+        BOOL ok = KREHudEnable(enable, &error);
+        NSMutableDictionary *reply = [@{
+            @"ok": @(ok),
+            @"enabled": @(KREHudEnabled()),
+            @"ready": @(KREHudReady()),
+            @"status": KREHudStatus(),
+        } mutableCopy];
+        if (error) reply[@"error"] = error;
+        if (!ok) *isErrorOut = YES;
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", !ok);
+    }
+    if ([toolName isEqualToString:@"hud_ready"]) {
+        NSDictionary *reply = @{
+            @"ready": @(KREHudReady()),
+            @"enabled": @(KREHudEnabled()),
+        };
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"hud_clear"]) {
+        KREHudClearStaging();
+        NSDictionary *reply = @{@"ok": @YES, @"status": KREHudStatus()};
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"hud_box"]) {
+        double x = KREMCPDoubleArg(arguments, @"x", NAN);
+        double y = KREMCPDoubleArg(arguments, @"y", NAN);
+        double w = KREMCPDoubleArg(arguments, @"w", NAN);
+        double h = KREMCPDoubleArg(arguments, @"h", NAN);
+        NSString *color = KREMCPHasArg(arguments, @"color") ?
+            KREMCPStringArg(arguments, @"color") : @"#FFFFFF";
+        BOOL hasThickness = KREMCPHasArg(arguments, @"thickness");
+        double thickness = hasThickness ?
+            KREMCPDoubleArg(arguments, @"thickness", NAN) : 0;
+        BOOL accepted = KREHudStageBox(x, y, w, h, color, thickness,
+                                       hasThickness);
+        NSDictionary *reply = @{
+            @"ok": @(accepted),
+            @"accepted": @(accepted),
+            @"status": KREHudStatus(),
+        };
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"hud_text"]) {
+        double x = KREMCPDoubleArg(arguments, @"x", NAN);
+        double y = KREMCPDoubleArg(arguments, @"y", NAN);
+        NSString *text = KREMCPStringArg(arguments, @"text");
+        NSString *color = KREMCPHasArg(arguments, @"color") ?
+            KREMCPStringArg(arguments, @"color") : @"#FFFFFF";
+        BOOL hasSize = KREMCPHasArg(arguments, @"size");
+        double size = hasSize ? KREMCPDoubleArg(arguments, @"size", NAN) : 0;
+        BOOL accepted = KREHudStageText(x, y, text, color, size, hasSize);
+        NSDictionary *reply = @{
+            @"ok": @(accepted),
+            @"accepted": @(accepted),
+            @"status": KREHudStatus(),
+        };
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"hud_line"]) {
+        double x1 = KREMCPDoubleArg(arguments, @"x1", NAN);
+        double y1 = KREMCPDoubleArg(arguments, @"y1", NAN);
+        double x2 = KREMCPDoubleArg(arguments, @"x2", NAN);
+        double y2 = KREMCPDoubleArg(arguments, @"y2", NAN);
+        NSString *color = KREMCPHasArg(arguments, @"color") ?
+            KREMCPStringArg(arguments, @"color") : @"#FFFFFF";
+        BOOL hasThickness = KREMCPHasArg(arguments, @"thickness");
+        double thickness = hasThickness ?
+            KREMCPDoubleArg(arguments, @"thickness", NAN) : 0;
+        BOOL accepted = KREHudStageLine(x1, y1, x2, y2, color, thickness,
+                                        hasThickness);
+        NSDictionary *reply = @{
+            @"ok": @(accepted),
+            @"accepted": @(accepted),
+            @"status": KREHudStatus(),
+        };
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", NO);
+    }
+    if ([toolName isEqualToString:@"hud_commit"]) {
+        NSString *error = nil;
+        BOOL ok = KREHudCommit(&error);
+        NSMutableDictionary *reply = [@{
+            @"ok": @(ok),
+            @"status": KREHudStatus(),
+        } mutableCopy];
+        if (error) reply[@"error"] = error;
+        if (!ok) *isErrorOut = YES;
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", !ok);
+    }
+    if ([toolName isEqualToString:@"hud_status"]) {
+        return KREMCPText(KREMCPJSONStringPretty(KREHudStatus()) ?: @"{}",
+                          NO);
+    }
+    if ([toolName isEqualToString:@"hud_start_loop"]) {
+        double ms = KREMCPHasArg(arguments, @"ms") ?
+            KREMCPDoubleArg(arguments, @"ms", NAN) : 500.0;
+        NSString *error = nil;
+        BOOL ok = KREHudStartTestLoop(ms, &error);
+        NSMutableDictionary *reply = [@{
+            @"ok": @(ok),
+            @"status": KREHudStatus(),
+        } mutableCopy];
+        if (error) reply[@"error"] = error;
+        if (!ok) *isErrorOut = YES;
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", !ok);
+    }
+    if ([toolName isEqualToString:@"hud_stop_loop"]) {
+        NSString *loopId = KREMCPHasArg(arguments, @"id") ?
+            KREMCPStringArg(arguments, @"id") : nil;
+        BOOL stopped = KREHudStopLoop(loopId);
+        NSDictionary *reply = @{
+            @"ok": @YES,
+            @"stopped": @(stopped),
+            @"status": KREHudStatus(),
+        };
+        return KREMCPText(KREMCPJSONStringPretty(reply) ?: @"{}", NO);
     }
     *isErrorOut = YES;
     return KREMCPText([NSString stringWithFormat:@"unknown tool: %@", toolName], YES);

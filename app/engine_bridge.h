@@ -53,6 +53,14 @@ FOUNDATION_EXPORT BOOL KRESetOverlayEnabled(
     KRELogBlock log,
     NSString * _Nullable * _Nullable error);
 
+/// Low-level HUD overlay action used by hud_engine.m:
+/// action 0 = commit frame, 1 = create/show HUD window + EXIT, 2 = hide.
+/// Runs a single Duo RemoteCall session (worker I/O attached) for the action.
+FOUNDATION_EXPORT BOOL KREHudApply(
+    NSArray<NSDictionary<NSString *, id> *> * _Nullable primitives,
+    NSInteger action,
+    NSString * _Nullable * _Nullable error);
+
 /// Formats bytes as a classic hex dump.
 FOUNDATION_EXPORT NSString *KREHexDump(NSData *data, uint64_t baseAddress);
 

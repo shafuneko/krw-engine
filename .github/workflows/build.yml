@@ -37,6 +37,12 @@ jobs:
           clang -std=c11 -Wall -Wextra -Iapp app/pm_walk.c _tools/pm_walk_test.c -o "$RUNNER_TEMP/pm_walk_test"
           "$RUNNER_TEMP/pm_walk_test"
 
+      - name: Host unit test (HUD staging + line geometry)
+        run: |
+          set -euo pipefail
+          clang -std=c11 -Wall -Wextra -Iapp app/hud_stage.c _tools/hud_stage_test.c -o "$RUNNER_TEMP/hud_stage_test"
+          "$RUNNER_TEMP/hud_stage_test"
+
       - name: Build KRWEngine (Release, unsigned)
         run: |
           set -euo pipefail

@@ -1,6 +1,6 @@
 # KRW Engine
 
-非脱獄 iOS 27 向けの汎用チートエンジン（H5GG ライクなメモリエディタ / モッドエンジン）v0.3。
+非脱獄 iOS 27 向けの汎用チートエンジン（H5GG ライクなメモリエディタ / モッドエンジン）v0.4。
 H5GG の JB 版が dylib インジェクションで行っていることを、[Terminus](https://github.com/Revealer-team/Terminus)
 の kernel R/W で非 JB のまま実現する「H5GG 外部版」。GPL-3.0（上流 Terminus の license / credits を保持）。
 UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide）の HTML5 UI と
@@ -28,6 +28,55 @@ UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide�
   regions は「kernel_task はユーザ pmap を持たない」と明確に返すようにした。
 - オフラインのモック page table による単体テスト（`_tools/pm_walk_test.c`）を追加し、
   GitHub Actions で Xcode ビルド前に実行する。
+
+## v0.4 での追加（HUD オーバーレイ + バックグラウンド keep-alive + MCP hud_*）
+
+- **`h5gg.hud.*` をネイティブ実装**（`hud_stage.c` / `hud_engine.m` / `duo_milestone.m`）。
+  - `enable(bool)` / `ready()` / `clear()` / `box(x,y,w,h,color,thickness?)` /
+    `text(x,y,text,color,size?)` / `line(x1,y1,x2,y2,color,thickness?)` / `commit()` /
+    `startLoop(fn,ms)` / `stopLoop(id)` を契約どおり提供（`#RRGGBB` / `#RRGGBBAA`、既定 thickness 1.5、
+    既定 size 12、NaN/Infinity/不正色/非正 w,h は例外を投げずドロップ、text は UTF-8 で 256 bytes に
+    コードポイント境界で切り詰め、ボックス 192・テキスト 128・ライン 128・合計 512 上限）。
+  - `clear/box/text/line` は **ホスト側ステージングのみ**（RemoteCall なし）。`commit` で初めて
+    SpringBoard に 1 回の Duo RemoteCall セッションを実行し、プール済み UIView / UILabel の
+    変更プロパティだけを送る（同一内容の再送・未変更スロットは送らない。前フレームの余剰スロットは
+    hide）。
+  - 描画先は専用の **AXUIPassiveWindow**（accessibilityIdentifier `KRWEngineHud`、windowLevel 1000000、
+    userInteractionEnabled=NO、複数タッチ/排他タッチ OFF、背景クリア）。EXIT ボタンは別の
+    interactive UIWindow（`KRWEngineHudExit`、windowLevel 1000001、frame {0,80,80,80}、80×80 の
+    UIButton、タップで `[UIApplication sharedApplication] terminateWithSuccess`）。既存の
+    v0.1 オーバーレイ（`KRWEngineOverlay` / `KRWEngineExit`）とはタグを分けて独立。
+  - ボックスの枠線は UIView.layer の borderColor/borderWidth、テキストは UILabel（左上を frame origin、
+    numberOfLines 1、systemFontOfSize）、ラインは UIView 背景（水平/垂直は frame、斜線は
+    bounds+center+transform を KVC+NSValue で設定）。任意色は US 側で RGBA 成分を spill し
+    `CGColorSpaceCreateDeviceRGB` + `CGColorCreate` + `[UIColor colorWithCGColor:]` で生成して
+    SpringBoard 内にキャッシュ。
+  - `startLoop(fn, ms)` は WKWebView の `setInterval` ではなく **GCD タイマー**が約 ms ごとに
+    `window.__krwHudLoopFns[id]()` を `evaluateJavaScript` で呼ぶ（前回コールバック完了まで次 tick を
+    skip するバックプレッシャ付き、ms は 8–10000 にクランプ、既定 33ms）。`stopLoop(id)` はタイマーを
+    cancel（未登録 ID も no-op で例外なし）。JS 側で ID（`native-N`）を発行し、ネイティブが
+    登録/停止を管理。
+  - `h5gg.hud.getSize()` も追加（`{width,height}` 画面 pt。契約外の補助）。
+  - 注意: commit ごとに worker I/O 接続 + Duo RemoteCall セッションを 1 回張るため、実機での
+    フレームレート・レイテンシは未検証。ステージング/差分更新で RemoteCall 回数は最小化しているが、
+    高 fps が必要な場合は persistent session 化などの追加最適化が必要になる可能性がある。
+  - タッチ貫通は AXUIPassiveWindow（実機で `_ignoresHitTest=1` 確認済み）に依存し、v0.1 で
+    使っていない私有 setter の `respondsToSelector:` 呼び出しはセレクタ翻訳リスクを避けるため
+    行っていない（`hud_status` の `ignoresHitTest:true` はこの前提）。
+- **バックグラウンド keep-alive**（Settings → Background keep-alive）:
+  - ON: `UIBackgroundModes = [audio]`、`AVAudioSession` category `.playback` + `.mixWithOthers`、
+    無音 WAV を `AVAudioPlayer`（numberOfLoops=-1, volume 0）でループ再生し、背景（ゲーム前面）でも
+    KRW・WKWebView JS ループ・HUD 更新・MCP サーバを維持する。設定シートと Log に状態を表示。
+  - OFF（既定）: 従来どおり背景遷移で MCP 停止 → HUD ループ停止 → KRW deinit（安全側）。
+  - 注意: 背景時の WKWebView（WebContent プロセス）の `evaluateJavaScript` 実行継続・音声セッションの
+    挙動・watchdog/省電力影響は実機未検証。バックグラウンドでアプリを強制終了した場合の KRW 状態も
+    未検証（`applicationWillTerminate` で cleanup を試みる）。
+- **MCP hud_* ツール**（`hud_enable` / `hud_disable` / `hud_ready` / `hud_clear` / `hud_box` /
+  `hud_text` / `hud_line` / `hud_commit` / `hud_status` / `hud_start_loop` / `hud_stop_loop`）。
+  `hud_start_loop` はネイティブタイマーでテストパターン（中央十字・移動ボックス・HP バー・テキスト・
+  斜線）を commit する（`ms` 既定 500）。`hud_stop_loop` は `id` 省略で全ループ停止。
+- ホスト単体テスト `_tools/hud_stage_test.c`（色パース、引数検証/ドロップ、既定値、UTF-8 境界、
+  水平/垂直/斜線 geometry、キャップ）を追加し、GitHub Actions で Xcode ビルド前に実行。
 
 ## 安全方針（必ず守る制約）
 
@@ -109,10 +158,8 @@ UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide�
     検出する。メイン実行ファイルと非キャッシュ dylib は取れるが、dyld shared cache 内の個別
     イメージは別リージョンとして現れないため一覧に出ないことがある（v0.3 で dyld_info 対応可）。
   - 次スキャン（searchNumber 2 回目以降）は候補を `KREPMReadBatch` でまとめ読みする。
-  - `h5gg.hud.*`（`enable/ready/clear/box/text/line/commit/startLoop/stopLoop`）は **v0.2 では未実装**。
-    互換スタブとして存在し `h5gg.hud.ready()` は `false` を返す（スクリプト側は setInterval 等へ
-    フォールバック可能）。ゲーム上 HUD/ESP 描画は次段（SpringBoard `AXUIPassiveWindow` + RemoteCall +
-    ネイティブ駆動 startLoop + background keep-alive）で実装予定。
+- `h5gg.hud.*`（`enable/ready/clear/box/text/line/commit/startLoop/stopLoop`）は v0.4 で実装済み
+  （詳細は「v0.4 での追加」参照）。描画はゲームメモリを書き換えず、read-only のまま利用できる。
 
 ### ネイティブコア（Terminus kernel R/W）
 
@@ -133,7 +180,8 @@ UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide�
 5. **ログ** — `Documents/krw-engine.log` とネイティブ設定シートの Log、MCP `get_logs`。
 6. **オーバーレイ（v0.1 から継続）** — Settings の Toggle で SpringBoard に
    `AXUIPassiveWindow`（タッチ貫通）オーバーレイ + 80×80 EXIT ボタン（`terminateWithSuccess` →
-   respring）を RemoteCall で設置/非表示。read-only でも使用可能。JS/MCP からの HUD 描画は未接続。
+   respring）を RemoteCall で設置/非表示。read-only でも使用可能。v0.4 の `h5gg.hud.*` / MCP `hud_*`
+   はこれとは別タグの `KRWEngineHud` / `KRWEngineHudExit` ウィンドウを使う。
 
 ### LAN MCP サーバ（JSON-RPC 2.0 / Streamable HTTP 互換）
 
@@ -173,8 +221,19 @@ UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide�
 | `delete_script` | `{name}` | 削除 |
 | `get_ui_html` | — | 現在 WebView に読み込まれている HTML（デバッグ用） |
 | `get_logs` | `{tail?}` | 直近ログ（既定 200 行、最大 2000 行） |
+| `hud_enable` / `hud_disable` | — | HUD オーバーレイ（`KRWEngineHud` + `KRWEngineHudExit`）の表示/非表示。`h5gg.hud.enable` 相当 |
+| `hud_ready` | — | ローカル状態のみで ready/enabled を返す |
+| `hud_clear` | — | ステージングプリミティブをクリア（コミット済みフレームは次 commit まで維持） |
+| `hud_box` | `{x,y,w,h,color?,thickness?}` | 矩形枠をステージ（color 既定 `#FFFFFF`、thickness 既定 1.5） |
+| `hud_text` | `{x,y,text,color?,size?}` | テキストをステージ（左上基準、size 既定 12） |
+| `hud_line` | `{x1,y1,x2,y2,color?,thickness?}` | 線分をステージ |
+| `hud_commit` | — | ステージ内容を 1 フレームとして SpringBoard へ適用 |
+| `hud_status` | — | ready/enabled、windowClass/level、staged 数、commit 統計、ループ一覧、lastError |
+| `hud_start_loop` | `{ms?}` | ネイティブタイマーでテストパターンを commit（要 `hud_enable`、ms 既定 500） |
+| `hud_stop_loop` | `{id?}` | 指定ループ停止（`id` 省略で全 HUD ループ停止） |
 
-`hud_*`（`hud_clear/hud_box/hud_text/hud_line/hud_commit`）は HUD 描画実装後に追加予定（本ビルドでは未提供）。
+`hud_*` は既存の read-only/オプトイン規則には影響しない（描画のみでゲームメモリを書き換えない）。
+また `engine_status` の `hud` フィールドに `hud_status` と同等の情報を含む。
 
 #### curl 例（同じ LAN の PC から）
 
@@ -219,6 +278,32 @@ curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 # 書き込みは Settings の Memory writes (opt-in) を ON にしてから
 curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"write_memory","arguments":{"addr":"0x100000000","hexdata":"00000000"}}}' "$URL"
+
+# HUD: enable → clear → box/text/line → commit → status → test loop → stop loop → disable
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"hud_enable","arguments":{}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"hud_clear","arguments":{}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"hud_box","arguments":{"x":40,"y":120,"w":120,"h":80,"color":"#FF3B30","thickness":2}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"hud_text","arguments":{"x":40,"y":96,"text":"ENEMY 42m","color":"#FFFFFF","size":12}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"hud_line","arguments":{"x1":20,"y1":300,"x2":160,"y2":300,"color":"#FFD60A","thickness":1.5}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"hud_commit","arguments":{}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"hud_status","arguments":{}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"hud_start_loop","arguments":{"ms":1000}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"hud_stop_loop","arguments":{}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"hud_disable","arguments":{}}}' "$URL"
+
+# JS からの HUD + ネイティブループ（eval_js 経由）
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"eval_js","arguments":{"code":"h5gg.hud.enable(true); h5gg.hud.clear(); h5gg.hud.box(50,50,100,60,\"#00FF00\"); h5gg.hud.text(50,30,\"HUD JS\",\"#FFFFFF\"); var id=h5gg.hud.startLoop(function(){ h5gg.hud.clear(); h5gg.hud.box(50,50,100,60,\"#00FF00\"); h5gg.hud.text(50,30,\"HUD JS\",\"#FFFFFF\"); h5gg.hud.commit(); }, 33); JSON.stringify({id:id, ready:h5gg.hud.ready(), commit:h5gg.hud.commit()})"}}}' "$URL"
 ```
 
 デバイスが起動していれば `_tools/mcp_client.py` で上記フローの疎通確認ができる
@@ -232,7 +317,7 @@ GitHub Actions（`.github/workflows/build.yml`）:
 
 - `push`（main）/ `pull_request` / `workflow_dispatch` で `macos-latest`（Xcode 26.6 / iOS 26.5 SDK）
   が Release ビルド（`CODE_SIGNING_ALLOWED=NO`）→ `Payload/KRWEngine.app` を zip → `KRWEngine.ipa`。
-  ビルド前にホスト単体テスト `clang ... app/pm_walk.c _tools/pm_walk_test.c` を実行する。
+  ビルド前にホスト単体テスト（`pm_walk_test` と `hud_stage_test`）を clang で実行する。
 - artifact: `KRWEngine-ipa`（`KRWEngine.ipa` と `KRWEngine.ipa.sha256`）。
 - main push 時は GitHub Release `main-latest` を作成/更新し、`KRWEngine.ipa` と SHA256 を asset 添付
   （旧アプリ名の古い asset が残っていれば削除する）。
@@ -310,7 +395,21 @@ copyout サイズ（104 words = 0x1a0 bytes）と異なる。そのため `sourc
   `eval_js` / `load_html` / `load_js` / `save_script` 等、read-only 時の書き込み拒否。
   ホスト側 JSON-RPC 単体テストは未実行（実機 or macOS で `_tools/mcp_client.py` を使う）。
 - オーバーレイ（v0.1 から継続）: AXUIPassiveWindow のタッチ貫通、tint/ラベル/バー表示、EXIT ボタンで
-  respring、ゲーム上表示、アプリ終了後も残るか、OFF、watchdog 余裕。`h5gg.hud.*` は未実装スタブ。
+  respring、ゲーム上表示、アプリ終了後も残るか、OFF、watchdog 余裕。
+- v0.4 HUD: `h5gg.hud.*` の実機動作（`KRWEngineHud` ウィンドウ生成・透明/タッチ貫通・
+  `KRWEngineHudExit` の位置 {0,80,80,80} と EXIT タップ respring）、ボックス枠線/テキスト左上基準/
+  水平垂直斜線の見え方、日本語・中国語テキスト、色・alpha、座標スケーリング（カメラ座標 vs 画面 pt）、
+  `commit` 1 回あたりの遅延・fps（worker 接続 + Duo RemoteCall セッションを毎 commit 張るため）、
+  プール再利用・差分更新・余剰スロット hide、`startLoop/stopLoop` のネイティブ GCD タイマー駆動、
+  WKWebView `evaluateJavaScript` の継続（前面/背景）、`hud.ready()` の状態遷移、`hud.enable(false)` 後の
+  再 enable、`getSize()`。
+- v0.4 バックグラウンド keep-alive: Settings トグル ON/OFF、無音 AVAudioPlayer ループの継続、
+  `UIBackgroundModes audio` の実機挙動、背景（ゲーム前面）での KRW 維持・H5GG JS ループ/HUD 更新・
+  MCP サーバ継続、前面復帰、OFF 時の従来クリーンアップ、バッテリー/watchdog 影響、OS による
+  バックグラウンド終了時の KRW 残留。
+- v0.4 MCP hud ツール: `tools/list` 追加、`hud_enable/disable/ready/clear/box/text/line/commit/status/
+  start_loop/stop_loop` の疎通、`hud_start_loop` テストパターンの表示、`hud_stop_loop`、eval_js 経由の
+  HUD。`_tools/mcp_client.py` は hud ツール名の存在確認まで含む（実行は実機 or macOS）。
 - スクリプト実行・`Documents/scripts` 永続化・設定シートの各トグル・バックグラウンド遷移時の
   クリーンアップと MCP 停止。
 
@@ -381,6 +480,8 @@ app/
   engine_process.[hm]           allproc / pid hash プロセス列挙
   engine_mem.[hm]               pm_read/pm_write・vm_map リージョン・aperture・batch read
   pm_walk.[ch]                  42-bit pmap root 候補 / L1 mask 0x3f・0x7 / 3 レベル walk（ホスト単体テスト可能）
+  hud_stage.[ch]                HUD プリミティブの検証/ステージング/ライン geometry（ホスト単体テスト可能）
+  hud_engine.[hm]               h5gg.hud エンジン・ネイティブ GCD ループ・MCP テストループ・スレッド間ロック
   engine_script.[hm]            （v0.1 の JSC スクリプトブリッジ。本ビルドでは未使用）
   h5gg_engine.[hm]              H5GG 互換 h5gg.* エンジン（Terminus バックエンド）
   web_shell.[hm]                WKWebView シェル + prompt 同期ブリッジ + h5gg JS 注入
@@ -397,6 +498,7 @@ resources/                      HWX テンプレート 12 個
 _tools/gen_xcodeproj.py         pbxproj 生成スクリプト（開発用）
 _tools/mcp_client.py            実機向け MCP 疎通クライアント（開発用）
 _tools/pm_walk_test.c           pmap walk のホスト単体テスト（CI で実行）
+_tools/hud_stage_test.c         HUD staging/geometry のホスト単体テスト（CI で実行）
 .github/workflows/build.yml     ビルド + IPA + Release
 ```
 

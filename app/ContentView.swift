@@ -174,6 +174,23 @@ private struct SettingsView: View {
                             .foregroundColor(.secondary)
                     }
                 }
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { model.keepAliveEnabled },
+                        set: { newValue in model.setKeepAlive(newValue) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Keep alive in background").font(.headline)
+                            Text(model.keepAliveStatus)
+                                .font(.caption)
+                                .foregroundColor(model.keepAliveEnabled ? .green : .secondary)
+                        }
+                    }
+                } header: {
+                    Text("Background keep-alive")
+                } footer: {
+                    Text("ON plays a silent audio loop (AVAudioSession playback + mixWithOthers, UIBackgroundModes audio) so KRW, WKWebView h5gg.hud.startLoop timers and the HUD overlay keep updating while the game is in front. OFF is the safe default: backgrounding stops the MCP server, HUD loops and deinitializes KRW.")
+                }
                 Section("Web UI") {
                     Button("Reload bundled H5GG Index.html") {
                         model.reloadUI()

@@ -40,4 +40,18 @@ FOUNDATION_EXPORT BOOL krw_duo_overlay_control(
     krw_log_block_t _Nullable logger,
     NSError **error);
 
+// Applies one native HUD action to the SpringBoard AXUIPassiveWindow overlay
+// (accessibilityIdentifier "KRWEngineHud") and its 80x80 EXIT button window
+// ("KRWEngineHudExit", terminateWithSuccess). action: 0 = commit frame
+// (primitives array of {kind:"box"/"text"/"line", ...}), 1 = create/show,
+// 2 = hide. Each call runs one Duo RemoteCall session and requires the worker
+// I/O to be attached (see engine_bridge.m KREHudApply). Drawing uses pooled
+// UIView/UILabel objects and only sends changed properties; it never writes
+// game process memory.
+FOUNDATION_EXPORT BOOL krw_duo_hud_apply(
+    NSArray<NSDictionary<NSString *, id> *> * _Nullable primitives,
+    NSInteger action,
+    krw_log_block_t _Nullable logger,
+    NSError **error);
+
 NS_ASSUME_NONNULL_END

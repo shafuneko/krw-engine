@@ -2,6 +2,7 @@
 
 #import "layout.h"
 #import "krw_private.h"
+#import "hud_stage.h"
 
 #import <dlfcn.h>
 #import <errno.h>
@@ -2601,6 +2602,7 @@ typedef NS_ENUM(NSInteger, RCDuoRemoteOperation) {
     RCDuoRemoteOperationOverlayDemo = 1,
     RCDuoRemoteOperationOverlayOn = 2,
     RCDuoRemoteOperationOverlayOff = 3,
+    RCDuoRemoteOperationHUDApply = 4,
 };
 
 /*
@@ -3229,6 +3231,1062 @@ static BOOL RCDuoRunHUDOverlay(
     return YES;
 }
 
+enum {
+    RCDuoHudMaxBoxes = 192,
+    RCDuoHudMaxTexts = 128,
+    RCDuoHudMaxLines = 128,
+    RCDuoHudShadowSize = 0x8000,
+    RCDuoHudSpillBytes = 80,
+};
+
+typedef struct {
+    uint64_t view;
+    uint64_t layer;
+    BOOL created;
+    BOOL hidden;
+    BOOL hasFrame;
+    double x, y, w, h;
+    BOOL hasColor;
+    uint32_t rgba;
+    BOOL hasThickness;
+    double thickness;
+} RCDuoHudBoxSlot;
+
+typedef struct {
+    uint64_t label;
+    BOOL created;
+    BOOL hidden;
+    BOOL hasFrame;
+    double x, y, w, h;
+    BOOL hasColor;
+    uint32_t rgba;
+    BOOL hasFont;
+    double fontSize;
+    BOOL hasText;
+    char text[257];
+} RCDuoHudTextSlot;
+
+typedef struct {
+    uint64_t view;
+    BOOL created;
+    BOOL hidden;
+    BOOL hasGeometry;
+    BOOL diagonal;
+    double x, y, w, h;
+    double length, cx, cy;
+    double transform[6];
+    BOOL hasColor;
+    uint32_t rgba;
+} RCDuoHudLineSlot;
+
+static RCDuoHudBoxSlot gRCDuoHudBoxes[RCDuoHudMaxBoxes];
+static RCDuoHudTextSlot gRCDuoHudTexts[RCDuoHudMaxTexts];
+static RCDuoHudLineSlot gRCDuoHudLines[RCDuoHudMaxLines];
+static uint64_t gRCDuoHudWindow = 0;
+static uint64_t gRCDuoHudExitWindow = 0;
+static uint64_t gRCDuoHudKeyFrame = 0;
+static uint64_t gRCDuoHudKeyBounds = 0;
+static uint64_t gRCDuoHudKeyCenter = 0;
+static uint64_t gRCDuoHudKeyTransform = 0;
+static uint64_t gRCDuoHudKeyWindowLevel = 0;
+static uint64_t gRCDuoHudClearColor = 0;
+static uint64_t gRCDuoHudWhiteColor = 0;
+static uint64_t gRCDuoHudRedColor = 0;
+static uint64_t gRCDuoHudColorSpace = 0;
+static NSMutableDictionary<NSString *, NSNumber *> *gRCDuoHudColorCG;
+static NSMutableDictionary<NSString *, NSNumber *> *gRCDuoHudColorUI;
+static NSMutableDictionary<NSString *, NSNumber *> *gRCDuoHudFonts;
+static NSArray<NSDictionary<NSString *, id> *> *gRCDuoHudPrimitives;
+static NSInteger gRCDuoHudAction = 0;
+
+typedef struct {
+    RCDuoHUDCallContext call;
+    uint64_t objectCreateFn;
+    uint64_t colorSpaceFn;
+    uint64_t colorCreateFn;
+    uint64_t mallocFn;
+    uint64_t memsetFn;
+    uint64_t setjmpFn;
+    uint64_t classApp;
+    uint64_t classWindow;
+    uint64_t classView;
+    uint64_t classLabel;
+    uint64_t classButton;
+    uint64_t classColor;
+    uint64_t classFont;
+    uint64_t classString;
+    uint64_t classNumber;
+    uint64_t classValue;
+    uint64_t passiveClass;
+    uint64_t offHudTag;
+    uint64_t offExitTag;
+    uint64_t offPassiveClass;
+    uint64_t offExitTitle;
+    uint64_t offKeyFrame;
+    uint64_t offKeyBounds;
+    uint64_t offKeyCenter;
+    uint64_t offKeyTransform;
+    uint64_t offKeyWindowLevel;
+    uint64_t offCGRectType;
+    uint64_t offPointType;
+    uint64_t offTransformType;
+    uint64_t keyFrame;
+    uint64_t keyBounds;
+    uint64_t keyCenter;
+    uint64_t keyTransform;
+    uint64_t keyWindowLevel;
+    uint64_t buffer;
+    uint8_t shadow[RCDuoHudShadowSize];
+    size_t length;
+    size_t spilled;
+} RCDuoHudSession;
+
+static void RCDuoHudResetSessionPool(BOOL resetCaches) {
+    memset(gRCDuoHudBoxes, 0, sizeof(gRCDuoHudBoxes));
+    memset(gRCDuoHudTexts, 0, sizeof(gRCDuoHudTexts));
+    memset(gRCDuoHudLines, 0, sizeof(gRCDuoHudLines));
+    gRCDuoHudKeyFrame = 0;
+    gRCDuoHudKeyBounds = 0;
+    gRCDuoHudKeyCenter = 0;
+    gRCDuoHudKeyTransform = 0;
+    gRCDuoHudKeyWindowLevel = 0;
+    gRCDuoHudClearColor = 0;
+    gRCDuoHudWhiteColor = 0;
+    gRCDuoHudRedColor = 0;
+    if (resetCaches) {
+        gRCDuoHudColorSpace = 0;
+        gRCDuoHudColorCG = nil;
+        gRCDuoHudColorUI = nil;
+        gRCDuoHudFonts = nil;
+    }
+}
+
+static BOOL RCDuoHudAppendBytes(RCDuoHudSession *session, const void *bytes,
+                                size_t length, uint64_t *offsetOut) {
+    size_t aligned = (session->length + 7) & ~(size_t)7;
+    if (aligned + length > sizeof(session->shadow)) return NO;
+    session->length = aligned;
+    if (bytes && length) memcpy(session->shadow + aligned, bytes, length);
+    session->length += length;
+    if (offsetOut) *offsetOut = (uint64_t)aligned;
+    return YES;
+}
+
+static BOOL RCDuoHudAppendCString(RCDuoHudSession *session, const char *text,
+                                  uint64_t *offsetOut) {
+    if (!text) text = "";
+    return RCDuoHudAppendBytes(session, text, strlen(text) + 1, offsetOut);
+}
+
+static BOOL RCDuoHudFlush(RCDuoHudSession *session, krw_log_block_t logger,
+                          NSError **error) {
+    size_t chunks = (session->length + RCDuoHudSpillBytes - 1) /
+        RCDuoHudSpillBytes;
+    size_t spilledChunks = session->spilled / RCDuoHudSpillBytes;
+    for (size_t chunk = spilledChunks; chunk < chunks; ++chunk) {
+        uint64_t data[10] = {0};
+        size_t offset = chunk * RCDuoHudSpillBytes;
+        size_t amount = session->length > offset ?
+            session->length - offset : 0;
+        if (amount > RCDuoHudSpillBytes) amount = RCDuoHudSpillBytes;
+        memcpy(data, session->shadow + offset, amount);
+        uint64_t arguments[1] = {session->buffer + offset};
+        if (!RCDuoRemoteDispatch(session->call.signer,
+                session->call.targetThread,
+                session->call.targetOriginalOptions,
+                session->call.exceptionPort, session->call.pending,
+                session->call.pendingActive, session->setjmpFn, arguments, 1,
+                data, 10, NULL, logger, error, @"hud-spill")) {
+            return NO;
+        }
+        session->spilled = (chunk + 1) * RCDuoHudSpillBytes;
+    }
+    return YES;
+}
+
+static BOOL RCDuoHudMsg(RCDuoHudSession *session, krw_log_block_t logger,
+                        NSError **error, uint64_t receiver,
+                        const char *selector, NSUInteger argumentCount,
+                        uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                        uint64_t *result) {
+    return RCDuoHUDMessage(logger, error, &session->call, receiver, selector,
+                           argumentCount, a1, a2, a3, a4, result);
+}
+
+static BOOL RCDuoHudSendFn(RCDuoHudSession *session, krw_log_block_t logger,
+                           NSError **error, uint64_t function,
+                           const uint64_t *arguments, NSUInteger count,
+                           uint64_t *result, NSString *label) {
+    return RCDuoHUDSend(logger, error, &session->call, function, arguments,
+                        count, result, label);
+}
+
+static BOOL RCDuoHudEnsureKeys(RCDuoHudSession *session,
+                               krw_log_block_t logger, NSError **error) {
+    struct { uint64_t *slot; uint64_t offset; } items[] = {
+        {&session->keyFrame, session->offKeyFrame},
+        {&session->keyBounds, session->offKeyBounds},
+        {&session->keyCenter, session->offKeyCenter},
+        {&session->keyTransform, session->offKeyTransform},
+        {&session->keyWindowLevel, session->offKeyWindowLevel},
+    };
+    for (unsigned i = 0; i < sizeof(items) / sizeof(items[0]); ++i) {
+        uint64_t value = *items[i].slot;
+        if (!value) {
+            if (!RCDuoHudMsg(session, logger, error, session->classString,
+                             "stringWithUTF8String:", 1,
+                             session->buffer + items[i].offset, 0, 0, 0,
+                             &value) || !value) {
+                return NO;
+            }
+            *items[i].slot = value;
+        }
+    }
+    gRCDuoHudKeyFrame = session->keyFrame;
+    gRCDuoHudKeyBounds = session->keyBounds;
+    gRCDuoHudKeyCenter = session->keyCenter;
+    gRCDuoHudKeyTransform = session->keyTransform;
+    gRCDuoHudKeyWindowLevel = session->keyWindowLevel;
+    return YES;
+}
+
+static BOOL RCDuoHudLoadKeys(RCDuoHudSession *session) {
+    session->keyFrame = gRCDuoHudKeyFrame;
+    session->keyBounds = gRCDuoHudKeyBounds;
+    session->keyCenter = gRCDuoHudKeyCenter;
+    session->keyTransform = gRCDuoHudKeyTransform;
+    session->keyWindowLevel = gRCDuoHudKeyWindowLevel;
+    return session->keyFrame && session->keyBounds && session->keyCenter &&
+        session->keyTransform && session->keyWindowLevel;
+}
+
+static BOOL RCDuoHudMakeValue(RCDuoHudSession *session,
+                              krw_log_block_t logger, NSError **error,
+                              const void *bytes, size_t size,
+                              uint64_t objcTypeOffset, uint64_t *valueOut) {
+    uint64_t dataOffset = 0;
+    if (!RCDuoHudAppendBytes(session, bytes, size, &dataOffset)) {
+        if (error) *error = RCError(166, @"HUD staging buffer overflow");
+        return NO;
+    }
+    if (!RCDuoHudFlush(session, logger, error)) return NO;
+    return RCDuoHudMsg(session, logger, error, session->classValue,
+                       "valueWithBytes:objCType:", 2,
+                       session->buffer + dataOffset,
+                       session->buffer + objcTypeOffset, 0, 0, valueOut) &&
+        *valueOut != 0;
+}
+
+static BOOL RCDuoHudApplyFrame(RCDuoHudSession *session,
+                               krw_log_block_t logger, NSError **error,
+                               uint64_t view, double x, double y, double w,
+                               double h) {
+    double rect[4] = {x, y, w, h};
+    uint64_t value = 0;
+    if (!RCDuoHudMakeValue(session, logger, error, rect, sizeof(rect),
+                           session->offCGRectType, &value)) return NO;
+    return RCDuoHudMsg(session, logger, error, view, "setValue:forKey:", 2,
+                       value, session->keyFrame, 0, 0, NULL);
+}
+
+static BOOL RCDuoHudApplyBounds(RCDuoHudSession *session,
+                                krw_log_block_t logger, NSError **error,
+                                uint64_t view, double x, double y, double w,
+                                double h) {
+    double rect[4] = {x, y, w, h};
+    uint64_t value = 0;
+    if (!RCDuoHudMakeValue(session, logger, error, rect, sizeof(rect),
+                           session->offCGRectType, &value)) return NO;
+    return RCDuoHudMsg(session, logger, error, view, "setValue:forKey:", 2,
+                       value, session->keyBounds, 0, 0, NULL);
+}
+
+static BOOL RCDuoHudApplyCenter(RCDuoHudSession *session,
+                                krw_log_block_t logger, NSError **error,
+                                uint64_t view, double cx, double cy) {
+    double point[2] = {cx, cy};
+    uint64_t value = 0;
+    if (!RCDuoHudMakeValue(session, logger, error, point, sizeof(point),
+                           session->offPointType, &value)) return NO;
+    return RCDuoHudMsg(session, logger, error, view, "setValue:forKey:", 2,
+                       value, session->keyCenter, 0, 0, NULL);
+}
+
+static BOOL RCDuoHudApplyTransform(RCDuoHudSession *session,
+                                   krw_log_block_t logger, NSError **error,
+                                   uint64_t view, const double transform[6]) {
+    uint64_t value = 0;
+    if (!RCDuoHudMakeValue(session, logger, error, transform,
+                           sizeof(double) * 6, session->offTransformType,
+                           &value)) return NO;
+    return RCDuoHudMsg(session, logger, error, view, "setValue:forKey:", 2,
+                       value, session->keyTransform, 0, 0, NULL);
+}
+
+static BOOL RCDuoHudEnsureColor(RCDuoHudSession *session,
+                                krw_log_block_t logger, NSError **error,
+                                uint32_t rgba, uint64_t *cgOut,
+                                uint64_t *uiOut) {
+    if (!gRCDuoHudColorCG) gRCDuoHudColorCG = [NSMutableDictionary dictionary];
+    if (!gRCDuoHudColorUI) gRCDuoHudColorUI = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%08X", rgba];
+    NSNumber *cgCached = gRCDuoHudColorCG[key];
+    NSNumber *uiCached = gRCDuoHudColorUI[key];
+    if (cgCached && uiCached) {
+        if (cgOut) *cgOut = cgCached.unsignedLongLongValue;
+        if (uiOut) *uiOut = uiCached.unsignedLongLongValue;
+        return YES;
+    }
+    if (!gRCDuoHudColorSpace) {
+        uint64_t args[1] = {0};
+        uint64_t space = 0;
+        if (!RCDuoHudSendFn(session, logger, error, session->colorSpaceFn,
+                            args, 0, &space, @"hud-colorspace") || !space) {
+            return NO;
+        }
+        gRCDuoHudColorSpace = space;
+    }
+    double components[4] = {
+        (double)((rgba >> 24) & 0xFFu) / 255.0,
+        (double)((rgba >> 16) & 0xFFu) / 255.0,
+        (double)((rgba >> 8) & 0xFFu) / 255.0,
+        (double)(rgba & 0xFFu) / 255.0,
+    };
+    uint64_t offset = 0;
+    if (!RCDuoHudAppendBytes(session, components, sizeof(components),
+                             &offset)) return NO;
+    if (!RCDuoHudFlush(session, logger, error)) return NO;
+    uint64_t args[2] = {gRCDuoHudColorSpace, session->buffer + offset};
+    uint64_t cg = 0, ui = 0;
+    if (!RCDuoHudSendFn(session, logger, error, session->colorCreateFn, args,
+                        2, &cg, @"hud-cgcolor") || !cg) return NO;
+    if (!RCDuoHudMsg(session, logger, error, session->classColor,
+                     "colorWithCGColor:", 1, cg, 0, 0, 0, &ui) || !ui) {
+        return NO;
+    }
+    gRCDuoHudColorCG[key] = @(cg);
+    gRCDuoHudColorUI[key] = @(ui);
+    if (cgOut) *cgOut = cg;
+    if (uiOut) *uiOut = ui;
+    return YES;
+}
+
+static BOOL RCDuoHudEnsureFont(RCDuoHudSession *session,
+                               krw_log_block_t logger, NSError **error,
+                               double size, uint64_t *fontOut) {
+    if (!gRCDuoHudFonts) gRCDuoHudFonts = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%.2f", size];
+    NSNumber *cached = gRCDuoHudFonts[key];
+    if (cached) {
+        *fontOut = cached.unsignedLongLongValue;
+        return YES;
+    }
+    char number[64];
+    snprintf(number, sizeof(number), "%.2f", size);
+    uint64_t offset = 0;
+    if (!RCDuoHudAppendCString(session, number, &offset)) return NO;
+    if (!RCDuoHudFlush(session, logger, error)) return NO;
+    uint64_t arguments[1] = {session->buffer + offset};
+    if (!RCDuoHudSendFn(session, logger, error, session->call.atofFn,
+                        arguments, 1, NULL, @"hud-atof")) return NO;
+    uint64_t font = 0;
+    if (!RCDuoHudMsg(session, logger, error, session->classFont,
+                     "systemFontOfSize:", 0, 0, 0, 0, 0, &font) || !font) {
+        return NO;
+    }
+    gRCDuoHudFonts[key] = @(font);
+    *fontOut = font;
+    return YES;
+}
+
+static BOOL RCDuoHudSetDoubleProperty(RCDuoHudSession *session,
+                                      krw_log_block_t logger,
+                                      NSError **error, uint64_t receiver,
+                                      const char *selector, double value) {
+    char number[64];
+    snprintf(number, sizeof(number), "%.4f", value);
+    uint64_t offset = 0;
+    if (!RCDuoHudAppendCString(session, number, &offset)) return NO;
+    if (!RCDuoHudFlush(session, logger, error)) return NO;
+    uint64_t arguments[1] = {session->buffer + offset};
+    if (!RCDuoHudSendFn(session, logger, error, session->call.atofFn,
+                        arguments, 1, NULL, @"hud-atof")) return NO;
+    return RCDuoHudMsg(session, logger, error, receiver, selector, 0, 0, 0, 0,
+                       0, NULL);
+}
+
+static BOOL RCDuoHudFetchStandardColors(RCDuoHudSession *session,
+                                        krw_log_block_t logger,
+                                        NSError **error) {
+    if (!gRCDuoHudClearColor) {
+        if (!RCDuoHudMsg(session, logger, error, session->classColor,
+                         "clearColor", 0, 0, 0, 0, 0,
+                         &gRCDuoHudClearColor) || !gRCDuoHudClearColor) {
+            return NO;
+        }
+    }
+    if (!gRCDuoHudWhiteColor) {
+        if (!RCDuoHudMsg(session, logger, error, session->classColor,
+                         "whiteColor", 0, 0, 0, 0, 0,
+                         &gRCDuoHudWhiteColor) || !gRCDuoHudWhiteColor) {
+            return NO;
+        }
+    }
+    if (!gRCDuoHudRedColor) {
+        if (!RCDuoHudMsg(session, logger, error, session->classColor,
+                         "redColor", 0, 0, 0, 0, 0,
+                         &gRCDuoHudRedColor) || !gRCDuoHudRedColor) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static BOOL RCDuoHudCreateHudWindow(RCDuoHudSession *session,
+                                    krw_log_block_t logger,
+                                    NSError **error, uint64_t *windowOut) {
+    uint64_t app = 0, windows = 0, host = 0, scene = 0, window = 0;
+    if (!RCDuoHudMsg(session, logger, error, session->classApp,
+                     "sharedApplication", 0, 0, 0, 0, 0, &app) || !app ||
+        !RCDuoHudMsg(session, logger, error, app, "windows", 0, 0, 0, 0, 0,
+                     &windows) || !windows ||
+        !RCDuoHudMsg(session, logger, error, windows, "firstObject", 0, 0, 0,
+                     0, 0, &host) || !host ||
+        !RCDuoHudMsg(session, logger, error, host, "windowScene", 0, 0, 0, 0,
+                     0, &scene) || !scene ||
+        !RCDuoHudMsg(session, logger, error, session->passiveClass, "alloc",
+                     0, 0, 0, 0, 0, &window) || !window ||
+        !RCDuoHudMsg(session, logger, error, window, "initWithWindowScene:", 1,
+                     scene, 0, 0, 0, &window) || !window) {
+        if (error && !*error) *error = RCError(166,
+            @"HUD window creation failed");
+        return NO;
+    }
+    uint64_t level = 0, identifier = 0;
+    if (!RCDuoHudMsg(session, logger, error, session->classNumber,
+                     "numberWithInt:", 1, 1000000, 0, 0, 0, &level) ||
+        !level ||
+        !RCDuoHudMsg(session, logger, error, window, "setValue:forKey:", 2,
+                     level, session->keyWindowLevel, 0, 0, NULL) ||
+        !RCDuoHudMsg(session, logger, error, window,
+                     "setUserInteractionEnabled:", 1, 0, 0, 0, 0, NULL) ||
+        !RCDuoHudMsg(session, logger, error, window,
+                     "setMultipleTouchEnabled:", 1, 0, 0, 0, 0, NULL) ||
+        !RCDuoHudMsg(session, logger, error, window, "setExclusiveTouch:", 1,
+                     0, 0, 0, 0, NULL) ||
+        !RCDuoHudMsg(session, logger, error, window, "setHidden:", 1, 1, 0, 0,
+                     0, NULL) ||
+        !RCDuoHudMsg(session, logger, error, window, "setBackgroundColor:", 1,
+                     gRCDuoHudClearColor, 0, 0, 0, NULL) ||
+        !RCDuoHudMsg(session, logger, error, session->classString,
+                     "stringWithUTF8String:", 1,
+                     session->buffer + session->offHudTag, 0, 0, 0,
+                     &identifier) || !identifier ||
+        !RCDuoHudMsg(session, logger, error, window,
+                     "setAccessibilityIdentifier:", 1, identifier, 0, 0, 0,
+                     NULL)) {
+        if (error && !*error) *error = RCError(166,
+            @"AXUIPassiveWindow HUD setup failed");
+        return NO;
+    }
+    *windowOut = window;
+    return YES;
+}
+
+static BOOL RCDuoHudCreateExitWindow(RCDuoHudSession *session,
+                                     krw_log_block_t logger,
+                                     NSError **error, uint64_t *windowOut) {
+    uint64_t app = 0, windows = 0, host = 0, scene = 0, exitWindow = 0;
+    if (!RCDuoHudMsg(session, logger, error, session->classApp,
+                     "sharedApplication", 0, 0, 0, 0, 0, &app) || !app ||
+        !RCDuoHudMsg(session, logger, error, app, "windows", 0, 0, 0, 0, 0,
+                     &windows) || !windows ||
+        !RCDuoHudMsg(session, logger, error, windows, "firstObject", 0, 0, 0,
+                     0, 0, &host) || !host ||
+        !RCDuoHudMsg(session, logger, error, host, "windowScene", 0, 0, 0, 0,
+                     0, &scene) || !scene ||
+        !RCDuoHudMsg(session, logger, error, session->classWindow, "alloc", 0,
+                     0, 0, 0, 0, &exitWindow) || !exitWindow ||
+        !RCDuoHudMsg(session, logger, error, exitWindow,
+                     "initWithWindowScene:", 1, scene, 0, 0, 0,
+                     &exitWindow) || !exitWindow) {
+        if (error && !*error) *error = RCError(166,
+            @"HUD EXIT window creation failed");
+        return NO;
+    }
+    uint64_t level = 0, frameValue = 0, button = 0, title = 0, identifier = 0;
+    double exitFrame[4] = {0.0, 80.0, 80.0, 80.0};
+    double buttonFrame[4] = {0.0, 0.0, 80.0, 80.0};
+    if (!RCDuoHudMsg(session, logger, error, session->classNumber,
+                     "numberWithInt:", 1, 1000001, 0, 0, 0, &level) ||
+        !level ||
+        !RCDuoHudMsg(session, logger, error, exitWindow, "setValue:forKey:",
+                     2, level, session->keyWindowLevel, 0, 0, NULL) ||
+        !RCDuoHudMakeValue(session, logger, error, exitFrame,
+                           sizeof(exitFrame), session->offCGRectType,
+                           &frameValue) ||
+        !RCDuoHudMsg(session, logger, error, exitWindow, "setValue:forKey:",
+                     2, frameValue, session->keyFrame, 0, 0, NULL) ||
+        !RCDuoHudMsg(session, logger, error, exitWindow, "setHidden:", 1, 1,
+                     0, 0, 0, NULL) ||
+        !RCDuoHudMsg(session, logger, error, session->classString,
+                     "stringWithUTF8String:", 1,
+                     session->buffer + session->offExitTag, 0, 0, 0,
+                     &identifier) || !identifier ||
+        !RCDuoHudMsg(session, logger, error, exitWindow,
+                     "setAccessibilityIdentifier:", 1, identifier, 0, 0, 0,
+                     NULL) ||
+        !RCDuoHudMsg(session, logger, error, session->classButton,
+                     "buttonWithType:", 1, 0, 0, 0, 0, &button) || !button ||
+        !RCDuoHudMsg(session, logger, error, session->classString,
+                     "stringWithUTF8String:", 1,
+                     session->buffer + session->offExitTitle, 0, 0, 0,
+                     &title) || !title ||
+        !RCDuoHudMsg(session, logger, error, button, "setTitle:forState:", 2,
+                     title, 0, 0, 0, NULL) ||
+        !RCDuoHudMsg(session, logger, error, button,
+                     "setTitleColor:forState:", 2, gRCDuoHudWhiteColor, 0, 0,
+                     0, NULL) ||
+        !RCDuoHudMsg(session, logger, error, button, "setBackgroundColor:", 1,
+                     gRCDuoHudRedColor, 0, 0, 0, NULL)) {
+        if (error && !*error) *error = RCError(166,
+            @"HUD EXIT button setup failed");
+        return NO;
+    }
+    uint64_t buttonFrameValue = 0;
+    if (!RCDuoHudMakeValue(session, logger, error, buttonFrame,
+                           sizeof(buttonFrame), session->offCGRectType,
+                           &buttonFrameValue) ||
+        !RCDuoHudMsg(session, logger, error, button, "setValue:forKey:", 2,
+                     buttonFrameValue, session->keyFrame, 0, 0, NULL)) {
+        return NO;
+    }
+    uint64_t actionSelector = RCDuoSelector(session->call.signer,
+                                            "terminateWithSuccess");
+    if (!actionSelector) {
+        if (error && !*error) *error = RCError(166,
+            @"terminateWithSuccess selector translation failed");
+        return NO;
+    }
+    if (!RCDuoHudMsg(session, logger, error, button,
+                     "addTarget:action:forControlEvents:", 3, app,
+                     actionSelector, 64, 0, NULL) ||
+        !RCDuoHudMsg(session, logger, error, exitWindow, "addSubview:", 1,
+                     button, 0, 0, 0, NULL)) {
+        if (error && !*error) *error = RCError(166,
+            @"HUD EXIT button wiring failed");
+        return NO;
+    }
+    *windowOut = exitWindow;
+    return YES;
+}
+
+static BOOL RCDuoHudRenderBoxes(RCDuoHudSession *session,
+                                krw_log_block_t logger, NSError **error,
+                                NSArray<NSDictionary<NSString *, id> *> *boxes,
+                                uint64_t window) {
+    NSUInteger count = MIN(boxes.count, (NSUInteger)RCDuoHudMaxBoxes);
+    for (NSUInteger i = 0; i < count; ++i) {
+        NSDictionary *box = boxes[i];
+        double x = [box[@"x"] doubleValue];
+        double y = [box[@"y"] doubleValue];
+        double w = [box[@"w"] doubleValue];
+        double h = [box[@"h"] doubleValue];
+        uint32_t rgba = [box[@"rgba"] unsignedIntValue];
+        double thickness = [box[@"thickness"] doubleValue];
+        RCDuoHudBoxSlot *slot = &gRCDuoHudBoxes[i];
+        if (!slot->created) {
+            uint64_t view = 0, layer = 0;
+            if (!RCDuoHudMsg(session, logger, error, session->classView,
+                             "alloc", 0, 0, 0, 0, 0, &view) || !view ||
+                !RCDuoHudMsg(session, logger, error, view, "init", 0, 0, 0, 0,
+                             0, &view) || !view ||
+                !RCDuoHudMsg(session, logger, error, view,
+                             "setUserInteractionEnabled:", 1, 0, 0, 0, 0,
+                             NULL) ||
+                !RCDuoHudMsg(session, logger, error, view, "layer", 0, 0, 0,
+                             0, 0, &layer) || !layer ||
+                !RCDuoHudMsg(session, logger, error, view, "setHidden:", 1, 1,
+                             0, 0, 0, NULL) ||
+                !RCDuoHudMsg(session, logger, error, window, "addSubview:", 1,
+                             view, 0, 0, 0, NULL)) {
+                return NO;
+            }
+            slot->view = view;
+            slot->layer = layer;
+            slot->created = YES;
+            slot->hidden = YES;
+        }
+        if (slot->hidden) {
+            if (!RCDuoHudMsg(session, logger, error, slot->view, "setHidden:",
+                             1, 0, 0, 0, 0, NULL)) return NO;
+            slot->hidden = NO;
+        }
+        if (!slot->hasFrame || slot->x != x || slot->y != y ||
+            slot->w != w || slot->h != h) {
+            if (!RCDuoHudApplyFrame(session, logger, error, slot->view, x, y,
+                                    w, h)) return NO;
+            slot->x = x; slot->y = y; slot->w = w; slot->h = h;
+            slot->hasFrame = YES;
+        }
+        if (!slot->hasColor || slot->rgba != rgba) {
+            uint64_t cg = 0;
+            if (!RCDuoHudEnsureColor(session, logger, error, rgba, &cg, NULL) ||
+                !RCDuoHudMsg(session, logger, error, slot->layer,
+                             "setBorderColor:", 1, cg, 0, 0, 0, NULL)) {
+                return NO;
+            }
+            slot->rgba = rgba;
+            slot->hasColor = YES;
+        }
+        if (!slot->hasThickness || slot->thickness != thickness) {
+            if (!RCDuoHudSetDoubleProperty(session, logger, error,
+                    slot->layer, "setBorderWidth:", thickness)) return NO;
+            slot->thickness = thickness;
+            slot->hasThickness = YES;
+        }
+    }
+    for (NSUInteger i = count; i < RCDuoHudMaxBoxes; ++i) {
+        RCDuoHudBoxSlot *slot = &gRCDuoHudBoxes[i];
+        if (!slot->created || slot->hidden) continue;
+        if (!RCDuoHudMsg(session, logger, error, slot->view, "setHidden:", 1,
+                         1, 0, 0, 0, NULL)) return NO;
+        slot->hidden = YES;
+    }
+    return YES;
+}
+
+static BOOL RCDuoHudRenderTexts(RCDuoHudSession *session,
+                                krw_log_block_t logger, NSError **error,
+                                NSArray<NSDictionary<NSString *, id> *> *texts,
+                                uint64_t window) {
+    NSUInteger count = MIN(texts.count, (NSUInteger)RCDuoHudMaxTexts);
+    for (NSUInteger i = 0; i < count; ++i) {
+        NSDictionary *entry = texts[i];
+        double x = [entry[@"x"] doubleValue];
+        double y = [entry[@"y"] doubleValue];
+        uint32_t rgba = [entry[@"rgba"] unsignedIntValue];
+        double fontSize = [entry[@"size"] doubleValue];
+        NSString *text = entry[@"text"];
+        const char *utf8 = text.UTF8String ?: "";
+        double w = 512.0;
+        double h = ceil(fontSize * 1.5) + 2.0;
+        if (h < 16.0) h = 16.0;
+        RCDuoHudTextSlot *slot = &gRCDuoHudTexts[i];
+        if (!slot->created) {
+            uint64_t label = 0;
+            if (!RCDuoHudMsg(session, logger, error, session->classLabel,
+                             "alloc", 0, 0, 0, 0, 0, &label) || !label ||
+                !RCDuoHudMsg(session, logger, error, label, "init", 0, 0, 0,
+                             0, 0, &label) || !label ||
+                !RCDuoHudMsg(session, logger, error, label,
+                             "setUserInteractionEnabled:", 1, 0, 0, 0, 0,
+                             NULL) ||
+                !RCDuoHudMsg(session, logger, error, label,
+                             "setNumberOfLines:", 1, 1, 0, 0, 0, NULL) ||
+                !RCDuoHudMsg(session, logger, error, label,
+                             "setTextAlignment:", 1, 0, 0, 0, 0, NULL) ||
+                !RCDuoHudMsg(session, logger, error, label, "setHidden:", 1, 1,
+                             0, 0, 0, NULL) ||
+                !RCDuoHudMsg(session, logger, error, window, "addSubview:", 1,
+                             label, 0, 0, 0, NULL)) {
+                return NO;
+            }
+            slot->label = label;
+            slot->created = YES;
+            slot->hidden = YES;
+        }
+        if (slot->hidden) {
+            if (!RCDuoHudMsg(session, logger, error, slot->label, "setHidden:",
+                             1, 0, 0, 0, 0, NULL)) return NO;
+            slot->hidden = NO;
+        }
+        if (!slot->hasFrame || slot->x != x || slot->y != y ||
+            slot->w != w || slot->h != h) {
+            if (!RCDuoHudApplyFrame(session, logger, error, slot->label, x, y,
+                                    w, h)) return NO;
+            slot->x = x; slot->y = y; slot->w = w; slot->h = h;
+            slot->hasFrame = YES;
+        }
+        if (!slot->hasText || strncmp(slot->text, utf8, sizeof(slot->text)) != 0) {
+            uint64_t stringOffset = 0, stringObject = 0;
+            if (!RCDuoHudAppendCString(session, utf8, &stringOffset) ||
+                !RCDuoHudFlush(session, logger, error) ||
+                !RCDuoHudMsg(session, logger, error, session->classString,
+                             "stringWithUTF8String:", 1,
+                             session->buffer + stringOffset, 0, 0, 0,
+                             &stringObject) || !stringObject ||
+                !RCDuoHudMsg(session, logger, error, slot->label, "setText:",
+                             1, stringObject, 0, 0, 0, NULL)) {
+                return NO;
+            }
+            size_t length = strlen(utf8);
+            if (length > sizeof(slot->text) - 1) length = sizeof(slot->text) - 1;
+            memcpy(slot->text, utf8, length);
+            slot->text[length] = '\0';
+            slot->hasText = YES;
+        }
+        if (!slot->hasColor || slot->rgba != rgba) {
+            uint64_t ui = 0;
+            if (!RCDuoHudEnsureColor(session, logger, error, rgba, NULL, &ui) ||
+                !RCDuoHudMsg(session, logger, error, slot->label,
+                             "setTextColor:", 1, ui, 0, 0, 0, NULL)) {
+                return NO;
+            }
+            slot->rgba = rgba;
+            slot->hasColor = YES;
+        }
+        if (!slot->hasFont || slot->fontSize != fontSize) {
+            uint64_t font = 0;
+            if (!RCDuoHudEnsureFont(session, logger, error, fontSize, &font) ||
+                !RCDuoHudMsg(session, logger, error, slot->label, "setFont:",
+                             1, font, 0, 0, 0, NULL)) {
+                return NO;
+            }
+            slot->fontSize = fontSize;
+            slot->hasFont = YES;
+        }
+    }
+    for (NSUInteger i = count; i < RCDuoHudMaxTexts; ++i) {
+        RCDuoHudTextSlot *slot = &gRCDuoHudTexts[i];
+        if (!slot->created || slot->hidden) continue;
+        if (!RCDuoHudMsg(session, logger, error, slot->label, "setHidden:", 1,
+                         1, 0, 0, 0, NULL)) return NO;
+        slot->hidden = YES;
+    }
+    return YES;
+}
+
+static BOOL RCDuoHudRenderLines(RCDuoHudSession *session,
+                                krw_log_block_t logger, NSError **error,
+                                NSArray<NSDictionary<NSString *, id> *> *lines,
+                                uint64_t window) {
+    NSUInteger count = MIN(lines.count, (NSUInteger)RCDuoHudMaxLines);
+    static const double kIdentity[6] = {1, 0, 0, 1, 0, 0};
+    for (NSUInteger i = 0; i < count; ++i) {
+        NSDictionary *entry = lines[i];
+        KREHudLine line = {
+            .x1 = [entry[@"x1"] doubleValue],
+            .y1 = [entry[@"y1"] doubleValue],
+            .x2 = [entry[@"x2"] doubleValue],
+            .y2 = [entry[@"y2"] doubleValue],
+            .rgba = [entry[@"rgba"] unsignedIntValue],
+            .thickness = [entry[@"thickness"] doubleValue],
+        };
+        KREHudLineGeometry geometry;
+        if (!krehud_line_geometry(&line, &geometry)) continue;
+        RCDuoHudLineSlot *slot = &gRCDuoHudLines[i];
+        if (!slot->created) {
+            uint64_t view = 0;
+            if (!RCDuoHudMsg(session, logger, error, session->classView,
+                             "alloc", 0, 0, 0, 0, 0, &view) || !view ||
+                !RCDuoHudMsg(session, logger, error, view, "init", 0, 0, 0, 0,
+                             0, &view) || !view ||
+                !RCDuoHudMsg(session, logger, error, view,
+                             "setUserInteractionEnabled:", 1, 0, 0, 0, 0,
+                             NULL) ||
+                !RCDuoHudMsg(session, logger, error, view, "setHidden:", 1, 1,
+                             0, 0, 0, NULL) ||
+                !RCDuoHudMsg(session, logger, error, window, "addSubview:", 1,
+                             view, 0, 0, 0, NULL)) {
+                return NO;
+            }
+            slot->view = view;
+            slot->created = YES;
+            slot->hidden = YES;
+        }
+        if (slot->hidden) {
+            if (!RCDuoHudMsg(session, logger, error, slot->view, "setHidden:",
+                             1, 0, 0, 0, 0, NULL)) return NO;
+            slot->hidden = NO;
+        }
+        BOOL geometryChanged = !slot->hasGeometry ||
+            slot->diagonal != geometry.diagonal;
+        if (!geometryChanged) {
+            if (!geometry.diagonal) {
+                geometryChanged = slot->x != geometry.x ||
+                    slot->y != geometry.y || slot->w != geometry.w ||
+                    slot->h != geometry.h;
+            } else {
+                geometryChanged = slot->length != geometry.length ||
+                    slot->cx != geometry.cx || slot->cy != geometry.cy;
+                for (unsigned j = 0; j < 6 && !geometryChanged; ++j) {
+                    geometryChanged = slot->transform[j] != geometry.transform[j];
+                }
+            }
+        }
+        if (geometryChanged) {
+            if (geometry.diagonal) {
+                if (!RCDuoHudApplyBounds(session, logger, error, slot->view,
+                                         0, 0, geometry.length,
+                                         line.thickness) ||
+                    !RCDuoHudApplyCenter(session, logger, error, slot->view,
+                                         geometry.cx, geometry.cy) ||
+                    !RCDuoHudApplyTransform(session, logger, error, slot->view,
+                                            geometry.transform)) return NO;
+            } else {
+                if (slot->hasGeometry && slot->diagonal) {
+                    if (!RCDuoHudApplyTransform(session, logger, error,
+                                                slot->view, kIdentity)) return NO;
+                }
+                if (!RCDuoHudApplyFrame(session, logger, error, slot->view,
+                                        geometry.x, geometry.y, geometry.w,
+                                        geometry.h)) return NO;
+            }
+            slot->diagonal = geometry.diagonal;
+            slot->x = geometry.x; slot->y = geometry.y;
+            slot->w = geometry.w; slot->h = geometry.h;
+            slot->length = geometry.length;
+            slot->cx = geometry.cx; slot->cy = geometry.cy;
+            for (unsigned j = 0; j < 6; ++j) {
+                slot->transform[j] = geometry.transform[j];
+            }
+            slot->hasGeometry = YES;
+        }
+        if (!slot->hasColor || slot->rgba != line.rgba) {
+            uint64_t ui = 0;
+            if (!RCDuoHudEnsureColor(session, logger, error, line.rgba, NULL,
+                                     &ui) ||
+                !RCDuoHudMsg(session, logger, error, slot->view,
+                             "setBackgroundColor:", 1, ui, 0, 0, 0, NULL)) {
+                return NO;
+            }
+            slot->rgba = line.rgba;
+            slot->hasColor = YES;
+        }
+    }
+    for (NSUInteger i = count; i < RCDuoHudMaxLines; ++i) {
+        RCDuoHudLineSlot *slot = &gRCDuoHudLines[i];
+        if (!slot->created || slot->hidden) continue;
+        if (!RCDuoHudMsg(session, logger, error, slot->view, "setHidden:", 1,
+                         1, 0, 0, 0, NULL)) return NO;
+        slot->hidden = YES;
+    }
+    return YES;
+}
+
+static BOOL RCDuoRunHUDApply(
+    RCDuoPACSigner *signer, uint64_t targetThread,
+    uint64_t targetOriginalOptions, mach_port_t exceptionPort,
+    RCDuoExceptionMessage *pending, BOOL *pendingActive,
+    krw_log_block_t logger, NSError **error) {
+    uint64_t objcMsgSend = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT,
+                                                         "objc_msgSend");
+    uint64_t objcGetClassFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT,
+                                                           "objc_getClass");
+    uint64_t mallocFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "malloc");
+    uint64_t memsetFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "memset");
+    uint64_t setjmpFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "setjmp");
+    if (!setjmpFn)
+        setjmpFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "_setjmp");
+    uint64_t atofFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "atof");
+    uint64_t colorSpaceFn = (uint64_t)(uintptr_t)dlsym(
+        RTLD_DEFAULT, "CGColorSpaceCreateDeviceRGB");
+    uint64_t colorCreateFn = (uint64_t)(uintptr_t)dlsym(
+        RTLD_DEFAULT, "CGColorCreate");
+    if (!objcMsgSend || !objcGetClassFn || !mallocFn || !memsetFn ||
+        !setjmpFn || !atofFn || !colorSpaceFn || !colorCreateFn) {
+        if (error) *error = RCError(164,
+            @"HUD overlay shared-cache call targets were unavailable");
+        return NO;
+    }
+
+    RCDuoHudSession session;
+    memset(&session, 0, sizeof(session));
+    session.call.signer = signer;
+    session.call.targetThread = targetThread;
+    session.call.targetOriginalOptions = targetOriginalOptions;
+    session.call.exceptionPort = exceptionPort;
+    session.call.pending = pending;
+    session.call.pendingActive = pendingActive;
+    session.call.objcMsgSend = objcMsgSend;
+    session.call.atofFn = atofFn;
+    session.colorSpaceFn = colorSpaceFn;
+    session.colorCreateFn = colorCreateFn;
+    session.mallocFn = mallocFn;
+    session.memsetFn = memsetFn;
+    session.setjmpFn = setjmpFn;
+    session.classApp = RCDuoClass(signer, "UIApplication");
+    session.classWindow = RCDuoClass(signer, "UIWindow");
+    session.classView = RCDuoClass(signer, "UIView");
+    session.classLabel = RCDuoClass(signer, "UILabel");
+    session.classButton = RCDuoClass(signer, "UIButton");
+    session.classColor = RCDuoClass(signer, "UIColor");
+    session.classFont = RCDuoClass(signer, "UIFont");
+    session.classString = RCDuoClass(signer, "NSString");
+    session.classNumber = RCDuoClass(signer, "NSNumber");
+    session.classValue = RCDuoClass(signer, "NSValue");
+    if (!session.classApp || !session.classWindow || !session.classView ||
+        !session.classLabel || !session.classButton || !session.classColor ||
+        !session.classFont || !session.classString || !session.classNumber ||
+        !session.classValue) {
+        if (error) *error = RCError(165, @"HUD UIKit class resolution failed");
+        return NO;
+    }
+
+    uint64_t arguments[8] = {0};
+    uint64_t buffer = 0;
+    arguments[0] = RCDuoHudShadowSize;
+    if (!RCDuoHudSendFn(&session, logger, error, mallocFn, arguments, 1,
+                        &buffer, @"hud-malloc") || !buffer) {
+        if (error && !*error) *error = RCError(166,
+            @"HUD buffer allocation failed");
+        return NO;
+    }
+    arguments[0] = buffer;
+    arguments[1] = 0;
+    arguments[2] = RCDuoHudShadowSize;
+    if (!RCDuoHudSendFn(&session, logger, error, memsetFn, arguments, 3, NULL,
+                        @"hud-memset")) return NO;
+    session.buffer = buffer;
+    session.call.buffer = buffer;
+
+    if (!RCDuoHudAppendCString(&session, "KRWEngineHud",
+                               &session.offHudTag) ||
+        !RCDuoHudAppendCString(&session, "KRWEngineHudExit",
+                               &session.offExitTag) ||
+        !RCDuoHudAppendCString(&session, "AXUIPassiveWindow",
+                               &session.offPassiveClass) ||
+        !RCDuoHudAppendCString(&session, "EXIT",
+                               &session.offExitTitle) ||
+        !RCDuoHudAppendCString(&session, "frame", &session.offKeyFrame) ||
+        !RCDuoHudAppendCString(&session, "bounds", &session.offKeyBounds) ||
+        !RCDuoHudAppendCString(&session, "center", &session.offKeyCenter) ||
+        !RCDuoHudAppendCString(&session, "transform",
+                               &session.offKeyTransform) ||
+        !RCDuoHudAppendCString(&session, "windowLevel",
+                               &session.offKeyWindowLevel) ||
+        !RCDuoHudAppendCString(&session, "{CGRect={CGPoint=dd}{CGSize=dd}}",
+                               &session.offCGRectType) ||
+        !RCDuoHudAppendCString(&session, "{CGPoint=dd}",
+                               &session.offPointType) ||
+        !RCDuoHudAppendCString(&session, "{CGAffineTransform=dddddd}",
+                               &session.offTransformType) ||
+        !RCDuoHudFlush(&session, logger, error)) {
+        if (error && !*error) *error = RCError(166,
+            @"HUD staging buffer overflow");
+        return NO;
+    }
+
+    BOOL foundHud = NO, foundExit = NO;
+    uint64_t hudWindow = 0, exitWindow = 0, scanned = 0;
+    if (!RCDuoHUDScanWindows(logger, error, &session.call, session.classApp,
+                             session.classString, session.offHudTag,
+                             &foundHud, &hudWindow, &scanned) ||
+        !RCDuoHUDScanWindows(logger, error, &session.call, session.classApp,
+                             session.classString, session.offExitTag,
+                             &foundExit, &exitWindow, &scanned)) {
+        return NO;
+    }
+    NSInteger action = gRCDuoHudAction;
+    if (action == 2) {
+        if (foundHud &&
+            !RCDuoHudMsg(&session, logger, error, hudWindow, "setHidden:", 1,
+                         1, 0, 0, 0, NULL)) return NO;
+        if (foundExit &&
+            !RCDuoHudMsg(&session, logger, error, exitWindow, "setHidden:", 1,
+                         1, 0, 0, 0, NULL)) return NO;
+        return YES;
+    }
+
+    if (action == 1) {
+        if (!foundHud) {
+            uint64_t passive = 0;
+            if (!RCDuoHUDLookupClass(logger, error, &session.call,
+                                     objcGetClassFn, session.offPassiveClass,
+                                     &passive) || !passive) {
+                if (error && !*error) *error = RCError(166,
+                    @"AXUIPassiveWindow is unavailable in SpringBoard");
+                return NO;
+            }
+            session.passiveClass = passive;
+            if (!RCDuoHudEnsureKeys(&session, logger, error)) return NO;
+            if (!RCDuoHudFetchStandardColors(&session, logger, error)) return NO;
+            uint64_t createdWindow = 0;
+            if (!RCDuoHudCreateHudWindow(&session, logger, error,
+                                         &createdWindow)) return NO;
+            RCDuoHudResetSessionPool(YES);
+            gRCDuoHudWindow = createdWindow;
+            hudWindow = createdWindow;
+            foundHud = YES;
+        } else if (hudWindow != gRCDuoHudWindow) {
+            RCDuoHudResetSessionPool(YES);
+            gRCDuoHudWindow = hudWindow;
+        }
+        if (!RCDuoHudLoadKeys(&session) &&
+            !RCDuoHudEnsureKeys(&session, logger, error)) return NO;
+        if (!RCDuoHudFetchStandardColors(&session, logger, error)) return NO;
+        if (!foundExit) {
+            uint64_t createdExit = 0;
+            if (!RCDuoHudCreateExitWindow(&session, logger, error,
+                                          &createdExit)) return NO;
+            gRCDuoHudExitWindow = createdExit;
+            exitWindow = createdExit;
+        } else if (exitWindow != gRCDuoHudExitWindow) {
+            gRCDuoHudExitWindow = exitWindow;
+        }
+        if (!RCDuoHudMsg(&session, logger, error, hudWindow, "setHidden:", 1,
+                         0, 0, 0, 0, NULL) ||
+            !RCDuoHudMsg(&session, logger, error, exitWindow, "setHidden:", 1,
+                         0, 0, 0, 0, NULL)) return NO;
+        RCLog(logger,
+            @"RC DUO HUD action=enable window=0x%016llx exit=0x%016llx windowClass=AXUIPassiveWindow level=1000000",
+            hudWindow, exitWindow);
+        return YES;
+    }
+
+    // action == 0: commit frame.
+    if (!foundHud || !hudWindow) {
+        RCDuoHudResetSessionPool(YES);
+        gRCDuoHudWindow = 0;
+        gRCDuoHudExitWindow = 0;
+        if (error) *error = RCError(166,
+            @"HUD window not found; call h5gg.hud.enable(true) first");
+        return NO;
+    }
+    if (hudWindow != gRCDuoHudWindow) {
+        RCDuoHudResetSessionPool(YES);
+        gRCDuoHudWindow = hudWindow;
+    }
+    if (!RCDuoHudLoadKeys(&session) &&
+        !RCDuoHudEnsureKeys(&session, logger, error)) return NO;
+    if (!RCDuoHudFetchStandardColors(&session, logger, error)) return NO;
+
+    NSMutableArray<NSDictionary<NSString *, id> *> *boxes =
+        [NSMutableArray array];
+    NSMutableArray<NSDictionary<NSString *, id> *> *texts =
+        [NSMutableArray array];
+    NSMutableArray<NSDictionary<NSString *, id> *> *lines =
+        [NSMutableArray array];
+    for (NSDictionary<NSString *, id> *primitive in gRCDuoHudPrimitives ?: @[]) {
+        NSString *kind = primitive[@"kind"];
+        if ([kind isEqualToString:@"box"] && boxes.count < RCDuoHudMaxBoxes) {
+            [boxes addObject:primitive];
+        } else if ([kind isEqualToString:@"text"] &&
+                   texts.count < RCDuoHudMaxTexts) {
+            [texts addObject:primitive];
+        } else if ([kind isEqualToString:@"line"] &&
+                   lines.count < RCDuoHudMaxLines) {
+            [lines addObject:primitive];
+        }
+    }
+    if (!RCDuoHudRenderBoxes(&session, logger, error, boxes, hudWindow) ||
+        !RCDuoHudRenderTexts(&session, logger, error, texts, hudWindow) ||
+        !RCDuoHudRenderLines(&session, logger, error, lines, hudWindow)) {
+        return NO;
+    }
+    return YES;
+}
+
+BOOL krw_duo_hud_apply(NSArray<NSDictionary<NSString *, id> *> *primitives,
+                       NSInteger action, krw_log_block_t logger,
+                       NSError **error) {
+    gRCDuoHudPrimitives = [primitives copy];
+    gRCDuoHudAction = action;
+    return RCRunDuoRemoteCall(RCDuoRemoteOperationHUDApply, nil, NULL, logger,
+                              error);
+}
+
 static BOOL RCRunDuoRemoteCall(RCDuoRemoteOperation operation,
                                void (^progress)(NSInteger),
                                pid_t *remotePID, krw_log_block_t logger,
@@ -3751,6 +4809,10 @@ static BOOL RCRunDuoRemoteCall(RCDuoRemoteOperation operation,
                 &returnException, &pendingActive,
                 operation == RCDuoRemoteOperationOverlayOn, progress,
                 logger, &operationError);
+        } else if (operation == RCDuoRemoteOperationHUDApply) {
+            overlayPassed = RCDuoRunHUDApply(
+                &pacSigner, targetThread, targetOriginalOptions, exceptionPort,
+                &returnException, &pendingActive, logger, &operationError);
         } else {
             overlayPassed = RCDuoRunOverlay(
                 &pacSigner, targetThread, targetOriginalOptions, exceptionPort,

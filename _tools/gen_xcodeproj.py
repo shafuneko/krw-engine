@@ -41,6 +41,10 @@ app_files = [
     ("engine_script.m", "engine_script.m", "sourcecode.c.objc"),
     ("pm_walk.h", "pm_walk.h", "sourcecode.c.h"),
     ("pm_walk.c", "pm_walk.c", "sourcecode.c.c"),
+    ("hud_stage.h", "hud_stage.h", "sourcecode.c.h"),
+    ("hud_stage.c", "hud_stage.c", "sourcecode.c.c"),
+    ("hud_engine.h", "hud_engine.h", "sourcecode.c.h"),
+    ("hud_engine.m", "hud_engine.m", "sourcecode.c.objc"),
     ("h5gg_engine.h", "h5gg_engine.h", "sourcecode.c.h"),
     ("h5gg_engine.m", "h5gg_engine.m", "sourcecode.c.objc"),
     ("web_shell.h", "web_shell.h", "sourcecode.c.h"),
@@ -61,9 +65,9 @@ for key, path, ftype in app_files:
 
 app_source_keys = [
     "engine_bridge.m", "engine_log.m", "engine_mem.m", "engine_process.m",
-    "engine_script.m", "pm_walk.c", "h5gg_engine.m", "web_shell.m",
-    "mcp_server.m", "demo_target.m", "KRWEngineApp.swift",
-    "EngineModel.swift", "ContentView.swift",
+    "engine_script.m", "pm_walk.c", "hud_stage.c", "hud_engine.m",
+    "h5gg_engine.m", "web_shell.m", "mcp_server.m", "demo_target.m",
+    "KRWEngineApp.swift", "EngineModel.swift", "ContentView.swift",
 ]
 for key in app_source_keys:
     add_build(("app", key), ("app", key), sources_phase, f"{key} in Sources")
@@ -158,7 +162,10 @@ add_file(("fw", "JavaScriptCore"), "JavaScriptCore.framework",
 add_file(("fw", "WebKit"), "WebKit.framework",
          "System/Library/Frameworks/WebKit.framework",
          "wrapper.framework", "SDKROOT")
-for fw in ("UIKit", "IOKit", "JavaScriptCore", "WebKit"):
+add_file(("fw", "AVFoundation"), "AVFoundation.framework",
+         "System/Library/Frameworks/AVFoundation.framework",
+         "wrapper.framework", "SDKROOT")
+for fw in ("UIKit", "IOKit", "JavaScriptCore", "WebKit", "AVFoundation"):
     add_build(("fw", fw), ("fw", fw), frameworks_phase, f"{fw}.framework in Frameworks")
 
 # ---- product ----
@@ -194,7 +201,8 @@ g_frameworks = add_group("Frameworks", None,
                          [("file", file_refs[("fw", "UIKit")][0]),
                           ("file", file_refs[("fw", "IOKit")][0]),
                           ("file", file_refs[("fw", "JavaScriptCore")][0]),
-                          ("file", file_refs[("fw", "WebKit")][0])])
+                          ("file", file_refs[("fw", "WebKit")][0]),
+                          ("file", file_refs[("fw", "AVFoundation")][0])])
 g_h5gg = add_group("h5gg-ui", "third_party/H5GG",
                    [("file", file_refs[k][0]) for k in h5gg_children])
 g_products = add_group("Products", None, [("file", product_id)])
@@ -448,7 +456,7 @@ common_target_settings = {
         "$(SRCROOT)/third_party/partial/include",
     ],
     "INFOPLIST_FILE": "app/info.plist",
-    "MARKETING_VERSION": "0.3",
+    "MARKETING_VERSION": "0.4",
     "OTHER_LDFLAGS": ["$(inherited)", "-lcompression", "-lz"],
     "PRODUCT_BUNDLE_IDENTIFIER": "com.shafuneko.krwengine",
     "PRODUCT_NAME": "KRWEngine",
