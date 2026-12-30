@@ -536,7 +536,7 @@
 					"$(SRCROOT)/third_party/partial/include",
 				);
 				INFOPLIST_FILE = "app/info.plist";
-				MARKETING_VERSION = "0.4";
+				MARKETING_VERSION = "0.5";
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcompression",
@@ -571,7 +571,7 @@
 					"$(SRCROOT)/third_party/partial/include",
 				);
 				INFOPLIST_FILE = "app/info.plist";
-				MARKETING_VERSION = "0.4";
+				MARKETING_VERSION = "0.5";
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lcompression",

@@ -21,6 +21,50 @@ KREWebViewController *KREGetWebViewController(void) {
     }
 }
 
+static NSString *const kKREH5GGStyleOverrides =
+    @"<style id=\"krw-h5gg-overrides\">\n"
+     "html {\n"
+     "  zoom: 1 !important;\n"
+     "  background: #0b0d12 !important;\n"
+     "  height: 100% !important;\n"
+     "  width: 100% !important;\n"
+     "  display: flex !important;\n"
+     "  align-items: center !important;\n"
+     "  justify-content: center !important;\n"
+     "  -webkit-text-size-adjust: 100% !important;\n"
+     "}\n"
+     "body {\n"
+     "  width: 392px !important;\n"
+     "  max-width: calc(100vw - 18px) !important;\n"
+     "  height: 660px !important;\n"
+     "  max-height: calc(100vh - 20px) !important;\n"
+     "  margin: 0 !important;\n"
+     "  position: relative !important;\n"
+     "  overflow: hidden !important;\n"
+     "  border-radius: 14px !important;\n"
+     "  box-shadow: 0 10px 36px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.12) !important;\n"
+     "  background-color: #ECECEC !important;\n"
+     "}\n"
+     "body > #titleBar {\n"
+     "  height: 16px !important;\n"
+     "  padding: 6px 8px !important;\n"
+     "  font-size: 12px !important;\n"
+     "}\n"
+     "#bodyView {\n"
+     "  height: calc(100% - 28px) !important;\n"
+     "}\n"
+     "button {\n"
+     "  height: 27px !important;\n"
+     "  padding: 0 5px !important;\n"
+     "  margin: 2px 1px !important;\n"
+     "  font-size: 12px !important;\n"
+     "}\n"
+     "input {\n"
+     "  height: 22px !important;\n"
+     "  font-size: 12px !important;\n"
+     "}\n"
+     "</style>\n";
+
 static NSString *const kKREBridgeScript =
     @"(function() {\n"
      "  if (window.__krwBridgeInstalled) return;\n"
@@ -178,7 +222,13 @@ static NSString *const kKREBridgeScript =
     self.webView.UIDelegate = self;
     self.webView.navigationDelegate = self;
     self.webView.opaque = NO;
-    self.webView.backgroundColor = [UIColor blackColor];
+    UIColor *backdrop = [UIColor colorWithRed:0.043 green:0.051 blue:0.071 alpha:1.0];
+    self.webView.backgroundColor = backdrop;
+    self.webView.scrollView.backgroundColor = backdrop;
+    self.webView.scrollView.bounces = NO;
+    self.webView.scrollView.showsVerticalScrollIndicator = NO;
+    self.webView.scrollView.contentInsetAdjustmentBehavior =
+        UIScrollViewContentInsetAdjustmentNever;
     [self.view addSubview:self.webView];
     [NSLayoutConstraint activateConstraints:@[
         [self.webView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
@@ -243,6 +293,21 @@ static NSString *const kKREBridgeScript =
         html = [html stringByReplacingOccurrencesOfString:@"var h5gg_jquery_stub;"
                                                withString:jquery];
     }
+    if (html.length) {
+        // The stock H5GG Index.html is authored for a ~370x600 floating
+        // window (with html{zoom:1.2}). Present it as a centered phone-sized
+        // panel instead of a zoomed full-screen page.
+        html = [html stringByReplacingOccurrencesOfString:@"zoom:1.2;"
+                                               withString:@"zoom:1;"];
+        NSRange headEnd = [html rangeOfString:@"</head>"];
+        if (headEnd.location != NSNotFound) {
+            html = [html stringByReplacingCharactersInRange:headEnd
+                                                 withString:[kKREH5GGStyleOverrides
+                                                     stringByAppendingString:@"</head>"]];
+        } else {
+            html = [html stringByAppendingString:kKREH5GGStyleOverrides];
+        }
+    }
     if (html.length == 0) {
         html = @"<html><body style='background:#111;color:#eee;font-family:-apple-system'>"
                 "<h2>KRW Engine</h2><p>H5GG Index.html is missing from the app bundle.</p>"
@@ -254,8 +319,9 @@ static NSString *const kKREBridgeScript =
     self.customPageLoaded = NO;
     NSURL *fileURL = [NSURL fileURLWithPath:runPath];
     NSURL *readAccess = [NSURL fileURLWithPath:self.documentsPath isDirectory:YES];
+    self.webView.pageZoom = 0.88;
     [self.webView loadFileURL:fileURL allowingReadAccessToURL:readAccess];
-    KRELogWrite(@"[web] loaded bundled H5GG Index.html");
+    KRELogWrite(@"[web] loaded bundled H5GG Index.html (panel style: zoom 1.2 removed, centered 392x660 panel, pageZoom=0.88)");
 }
 
 - (void)loadHTMLSource:(NSString *)html name:(NSString *)name {
@@ -272,6 +338,7 @@ static NSString *const kKREBridgeScript =
     [html writeToFile:runPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
     self.currentHTMLSource = html;
     self.customPageLoaded = YES;
+    self.webView.pageZoom = 1.0;
     NSURL *fileURL = [NSURL fileURLWithPath:runPath];
     NSURL *readAccess = [NSURL fileURLWithPath:self.documentsPath isDirectory:YES];
     [self.webView loadFileURL:fileURL allowingReadAccessToURL:readAccess];
@@ -290,6 +357,7 @@ static NSString *const kKREBridgeScript =
     self.currentHTMLSource = [NSString stringWithFormat:@"<!-- external URL: %@ -->",
                               url.absoluteString];
     self.customPageLoaded = YES;
+    self.webView.pageZoom = 1.0;
     NSURLRequest *request = [NSURLRequest requestWithURL:url
                                              cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                          timeoutInterval:60];

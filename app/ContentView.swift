@@ -176,6 +176,24 @@ private struct SettingsView: View {
                 }
                 Section {
                     Toggle(isOn: Binding(
+                        get: { model.floatingIconEnabled },
+                        set: { newValue in model.setFloatingIcon(newValue) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Floating H5 icon + H5GG menu").font(.headline)
+                            Text(model.floatingIconStatus)
+                                .font(.caption)
+                                .foregroundColor(model.floatingIconEnabled ? .green : .secondary)
+                        }
+                    }
+                    .disabled(model.busy || !model.ready)
+                } header: {
+                    Text("SpringBoard overlay menu (GlobalView-style)")
+                } footer: {
+                    Text("Creates interactive SpringBoard UIWindows: a 56×56 H5 icon (level 1000002) and a 370×600 floating menu (level 1000001) hosting a WKWebView (UIWebView fallback) that loads H5GG Index.html from the local 127.0.0.1 HTTP server. Tap the icon to toggle the menu over the game; h5gg.* calls are forwarded by synchronous XHR to the app's kernel R/W engine. HUD ESP drawing stays on the touch-through AXUIPassiveWindow (level 1000000). Keep-alive ON is required for this to keep working while the game is in front.")
+                }
+                Section {
+                    Toggle(isOn: Binding(
                         get: { model.keepAliveEnabled },
                         set: { newValue in model.setKeepAlive(newValue) }
                     )) {
@@ -189,7 +207,7 @@ private struct SettingsView: View {
                 } header: {
                     Text("Background keep-alive")
                 } footer: {
-                    Text("ON plays a silent audio loop (AVAudioSession playback + mixWithOthers, UIBackgroundModes audio) so KRW, WKWebView h5gg.hud.startLoop timers and the HUD overlay keep updating while the game is in front. OFF is the safe default: backgrounding stops the MCP server, HUD loops and deinitializes KRW.")
+                    Text("ON plays a silent audio loop (AVAudioSession playback + mixWithOthers, UIBackgroundModes audio) so KRW, the overlay 127.0.0.1 HTTP server, the SpringBoard menu/icon WebViews and native HUD loops keep working while the game is in front. OFF is the safe default: backgrounding stops the server/loops and deinitializes KRW (static SpringBoard windows remain but are inert).")
                 }
                 Section("Web UI") {
                     Button("Reload bundled H5GG Index.html") {

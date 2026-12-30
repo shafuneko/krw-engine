@@ -1550,6 +1550,62 @@ static id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
     if ([cmd isEqualToString:@"h5gg.setWindowVisible"]) {
         return NSNull.null;
     }
+    if ([cmd isEqualToString:@"h5gg.overlay.toggleMenu"]) {
+        NSString *error = nil;
+        BOOL ok = KREHudToggleMenu(&error);
+        if (!ok) {
+            KRELogFormat(@"[overlay-ui] toggleMenu failed: %@",
+                         error ?: @"unknown error");
+        }
+        return @(ok);
+    }
+    if ([cmd isEqualToString:@"h5gg.overlay.setMenuVisible"]) {
+        BOOL visible = args.count > 0 && [args[0] isKindOfClass:NSNumber.class]
+            ? [args[0] boolValue] : NO;
+        if (args.count > 0 && [args[0] isKindOfClass:NSString.class]) {
+            visible = [args[0] boolValue] ||
+                [args[0] caseInsensitiveCompare:@"true"] == NSOrderedSame;
+        }
+        NSString *error = nil;
+        BOOL ok = KREHudSetMenuVisible(visible, &error);
+        if (!ok) {
+            KRELogFormat(@"[overlay-ui] setMenuVisible(%d) failed: %@",
+                         visible ? 1 : 0, error ?: @"unknown error");
+        }
+        return @(ok);
+    }
+    if ([cmd isEqualToString:@"h5gg.overlay.setIconVisible"]) {
+        BOOL visible = args.count > 0 && [args[0] isKindOfClass:NSNumber.class]
+            ? [args[0] boolValue] : NO;
+        if (args.count > 0 && [args[0] isKindOfClass:NSString.class]) {
+            visible = [args[0] boolValue] ||
+                [args[0] caseInsensitiveCompare:@"true"] == NSOrderedSame;
+        }
+        NSString *error = nil;
+        BOOL ok = KREHudShowLauncherIcon(visible, &error);
+        if (!ok) {
+            KRELogFormat(@"[overlay-ui] setIconVisible(%d) failed: %@",
+                         visible ? 1 : 0, error ?: @"unknown error");
+        }
+        return @(ok);
+    }
+    if ([cmd isEqualToString:@"h5gg.overlay.status"]) {
+        return KREHudStatus();
+    }
+    if ([cmd isEqualToString:@"h5gg.overlayLog"]) {
+        NSString *message = KREH5GGStringArg(args, 0);
+        if (message.length > 1024) {
+            message = [message substringToIndex:1024];
+        }
+        KRELogFormat(@"[overlay-ui] %@", message ?: @"");
+        return @YES;
+    }
+    if ([cmd isEqualToString:@"h5gg.overlay.setMenuRect"]) {
+        KRELogFormat(@"[overlay-ui] setMenuRect(%g,%g,%g,%g) accepted (fixed layout in v0.5)",
+            KREH5GGNumberArg(args, 0), KREH5GGNumberArg(args, 1),
+            KREH5GGNumberArg(args, 2), KREH5GGNumberArg(args, 3));
+        return @YES;
+    }
     if ([cmd isEqualToString:@"h5gg.hud.enable"]) {
         BOOL enable = NO;
         if (args.count > 0) {

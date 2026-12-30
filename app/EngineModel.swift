@@ -33,6 +33,11 @@ final class EngineModel: ObservableObject {
     @Published var keepAliveEnabled = false
     @Published var keepAliveStatus = "OFF (KRW deinit in background)"
 
+    // SpringBoard overlay: small H5GG launcher icon + floating H5GG HTML menu
+    @Published var floatingIconEnabled = true
+    @Published var floatingIconStatus =
+        "Not started (run exploit or toggle on)"
+
     @Published var showSettings = false
     @Published var logLines: [String] = []
 
@@ -132,6 +137,9 @@ final class EngineModel: ObservableObject {
                 if ok {
                     self.phaseText = "KRW ready"
                     KREGetWebViewController()?.handleExploitReady()
+                    if self.floatingIconEnabled {
+                        self.setFloatingIcon(true)
+                    }
                 } else {
                     self.phaseText = "Exploit failed – see Settings"
                 }
@@ -317,8 +325,9 @@ final class EngineModel: ObservableObject {
                 keepAliveEnabled = true
                 keepAliveStatus =
                     "ON: KRW, JS loops and HUD stay alive in background"
+                let sessionState = AVAudioSession.sharedInstance()
                 KRELogWrite(
-                    "[keepalive] enabled (audio background mode, mixWithOthers)")
+                    "[keepalive] enabled: audio background mode, category=\(sessionState.category.rawValue) options=mixWithOthers sampleRate=\(sessionState.sampleRate) otherAudio=\(sessionState.isOtherAudioPlaying ? 1 : 0) playerPlaying=\(player.isPlaying ? 1 : 0)")
             } catch {
                 audioPlayer?.stop()
                 audioPlayer = nil
@@ -376,6 +385,47 @@ final class EngineModel: ObservableObject {
         return data
     }
 
+    // MARK: - SpringBoard overlay icon / floating H5GG menu
+
+    func setFloatingIcon(_ enabled: Bool) {
+        guard !busy else { return }
+        if enabled && !ready {
+            floatingIconStatus = "Run the exploit first"
+            return
+        }
+        busy = true
+        busyLabel = enabled ? "overlay-icon" : "overlay-icon-off"
+        floatingIconStatus = enabled
+            ? "Starting SpringBoard icon + H5GG menu WebView…"
+            : "Hiding SpringBoard icon + menu…"
+        workQueue.async { [weak self] in
+            var error: NSString? = nil
+            let ok = KREHudShowLauncherIcon(enabled, &error)
+            let message = error.map { $0 as String } ?? "unknown error"
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.busy = false
+                self.busyLabel = ""
+                if ok {
+                    self.floatingIconEnabled = enabled
+                    self.floatingIconStatus = enabled
+                        ? "ON: tap the H5 icon to open/close the H5GG HTML menu"
+                        : "OFF"
+                    if enabled {
+                        let server = KREMCPServer.shared()
+                        self.mcpRunning = server.isRunning
+                        self.mcpEndpoint = server.endpointURL
+                        self.mcpToken = server.token
+                    }
+                } else {
+                    self.floatingIconStatus =
+                        "Overlay icon \(enabled ? "start" : "hide") failed: \(message)"
+                }
+                self.refreshLogs()
+            }
+        }
+    }
+
     // MARK: - Lifecycle
 
     func handleScenePhase(_ phase: ScenePhase) {
@@ -389,8 +439,15 @@ final class EngineModel: ObservableObject {
             if keepAliveEnabled, let player = audioPlayer, !player.isPlaying {
                 player.play()
             }
-            if !mcpRunning {
-                mcpEndpoint = KREMCPServer.shared().endpointURL
+            let server = KREMCPServer.shared()
+            if server.isRunning && !mcpRunning {
+                mcpRunning = true
+                mcpEndpoint = server.endpointURL
+                mcpToken = server.token
+            }
+            if keepAliveEnabled {
+                KRELogWrite(
+                    "[keepalive] foreground: audioPlaying=\(audioPlayer?.isPlaying == true ? 1 : 0) overlayServer=\(server.isRunning ? 1 : 0) port=\(server.port) krw=\(KREExploitReady() ? 1 : 0) hudReady=\(KREHudReady() ? 1 : 0)")
             }
         }
     }
@@ -400,10 +457,13 @@ final class EngineModel: ObservableObject {
             if let player = audioPlayer, !player.isPlaying {
                 player.play()
             }
+            let server = KREMCPServer.shared()
             KRELogWrite(
-                "[keepalive] background: keeping KRW, WebView JS loops and HUD alive")
+                "[keepalive] background: keeping KRW/overlay server/WebView menu+icon alive; audioPlaying=\(audioPlayer?.isPlaying == true ? 1 : 0) category=\(AVAudioSession.sharedInstance().category.rawValue) server=\(server.isRunning ? 1 : 0) port=\(server.port) krw=\(KREExploitReady() ? 1 : 0) hudReady=\(KREHudReady() ? 1 : 0) hudMenuVisible=\(KREHudMenuVisible() ? 1 : 0)")
             return
         }
+        KRELogWrite(
+            "[background] keep-alive OFF: stopping overlay HTTP server, HUD loops and KRW (SpringBoard overlay windows stay but become inert until re-enabled; enable keep-alive for overlay over game); serverWasRunning=\(KREMCPServer.shared().isRunning ? 1 : 0)")
         if mcpRunning {
             KREMCPServer.shared().stop()
             mcpRunning = false

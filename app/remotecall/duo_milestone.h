@@ -40,17 +40,24 @@ FOUNDATION_EXPORT BOOL krw_duo_overlay_control(
     krw_log_block_t _Nullable logger,
     NSError **error);
 
-// Applies one native HUD action to the SpringBoard AXUIPassiveWindow overlay
-// (accessibilityIdentifier "KRWEngineHud") and its 80x80 EXIT button window
-// ("KRWEngineHudExit", terminateWithSuccess). action: 0 = commit frame
-// (primitives array of {kind:"box"/"text"/"line", ...}), 1 = create/show,
-// 2 = hide. Each call runs one Duo RemoteCall session and requires the worker
-// I/O to be attached (see engine_bridge.m KREHudApply). Drawing uses pooled
-// UIView/UILabel objects and only sends changed properties; it never writes
-// game process memory.
+// Applies one native overlay action to SpringBoard windows:
+// HUD AXUIPassiveWindow "KRWEngineHud" (level 1000000, passive) + EXIT
+// "KRWEngineHudExit" (level 1000001), interactive icon "KRWEngineIcon"
+// (level 1000002) and interactive floating menu "KRWEngineMenu"
+// (level 1000001). Icon and menu host WKWebView (or UIWebView fallback)
+// pages loaded from baseURL (/ui/icon.html and /ui/index.html).
+// action: 0 = commit HUD frame (primitives {kind:"box"/"text"/"line"}),
+// 1 = enable HUD + EXIT + icon/menu (menu hidden), 2 = hide HUD + EXIT +
+// menu (icon stays), 3 = show icon + ensure menu (menu hidden),
+// 4 = hide icon + menu, 5 = toggle menu visibility. Each call runs one Duo
+// RemoteCall session and requires the worker I/O attached (KREHudApply).
+// Drawing uses pooled views/diffing and never writes game process memory.
 FOUNDATION_EXPORT BOOL krw_duo_hud_apply(
     NSArray<NSDictionary<NSString *, id> *> * _Nullable primitives,
     NSInteger action,
+    double screenWidth,
+    double screenHeight,
+    NSString * _Nullable baseURL,
     krw_log_block_t _Nullable logger,
     NSError **error);
 

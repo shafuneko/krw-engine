@@ -456,7 +456,7 @@ common_target_settings = {
         "$(SRCROOT)/third_party/partial/include",
     ],
     "INFOPLIST_FILE": "app/info.plist",
-    "MARKETING_VERSION": "0.4",
+    "MARKETING_VERSION": "0.5",
     "OTHER_LDFLAGS": ["$(inherited)", "-lcompression", "-lz"],
     "PRODUCT_BUNDLE_IDENTIFIER": "com.shafuneko.krwengine",
     "PRODUCT_NAME": "KRWEngine",

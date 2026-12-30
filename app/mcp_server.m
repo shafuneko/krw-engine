@@ -14,6 +14,7 @@
 #import <ifaddrs.h>
 #import <net/if.h>
 #import <netinet/in.h>
+#import <netdb.h>
 #import <pthread.h>
 #import <stdatomic.h>
 #import <string.h>
@@ -34,6 +35,7 @@ static const NSUInteger kKREMCPMaxReadLength = 65536;
 @property (nonatomic, strong) NSLock *stateLock;
 - (void)acceptLoop;
 - (void)handleClient:(int)client;
+- (void)handleOverlayRequest:(int)client method:(NSString *)method path:(NSString *)path query:(NSString *)query bodyData:(NSData *)bodyData;
 @end
 
 static int KREWriteAll(int fd, const void *buffer, size_t length) {
@@ -50,6 +52,273 @@ static int KREWriteAll(int fd, const void *buffer, size_t length) {
     }
     return 0;
 }
+
+
+static BOOL KREMCPPeerIsLoopback(int client) {
+    struct sockaddr_storage storage;
+    socklen_t length = sizeof(storage);
+    if (getpeername(client, (struct sockaddr *)&storage, &length) != 0) return NO;
+    if (storage.ss_family == AF_INET) {
+        struct sockaddr_in *address = (struct sockaddr_in *)&storage;
+        return (ntohl(address->sin_addr.s_addr) >> 24) == 127;
+    }
+    if (storage.ss_family == AF_INET6) {
+        struct sockaddr_in6 *address = (struct sockaddr_in6 *)&storage;
+        if (IN6_IS_ADDR_LOOPBACK(&address->sin6_addr)) return YES;
+        const uint8_t *bytes = address->sin6_addr.s6_addr;
+        static const uint8_t mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+        if (memcmp(bytes, mapped, 12) == 0 && bytes[12] == 127) return YES;
+    }
+    return NO;
+}
+
+static void KREMCPOverlayLogOnce(NSString *key, NSString *message, BOOL always) {
+    static NSMutableDictionary<NSString *, NSNumber *> *counts;
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        counts = [NSMutableDictionary dictionary];
+        lock = [NSLock new];
+    });
+    [lock lock];
+    NSUInteger count = counts[key].unsignedIntegerValue + 1;
+    counts[key] = @(count);
+    [lock unlock];
+    if (always || count <= 2 || count % 100 == 0) {
+        KRELogFormat(@"[overlay-http] %@ (count=%lu)", message,
+                     (unsigned long)count);
+    }
+}
+
+static NSString *KREMCPReadResourceFile(NSString *name) {
+    if (!name.length || [name containsString:@"/"] ||
+        [name containsString:@".."]) return nil;
+    NSString *www = [NSHomeDirectory()
+        stringByAppendingPathComponent:@"Documents/www"];
+    NSString *path = [www stringByAppendingPathComponent:name];
+    NSString *text = [NSString stringWithContentsOfFile:path
+                                              encoding:NSUTF8StringEncoding
+                                                 error:nil];
+    if (text.length) return text;
+    NSString *bundlePath = [[NSBundle mainBundle]
+        pathForResource:name.stringByDeletingPathExtension
+                 ofType:name.pathExtension];
+    if (!bundlePath.length) return nil;
+    return [NSString stringWithContentsOfFile:bundlePath
+                                    encoding:NSUTF8StringEncoding
+                                       error:nil];
+}
+
+static NSString *KREMCPQueryValue(NSString *query, NSString *key) {
+    for (NSString *pair in [query componentsSeparatedByString:@"&"]) {
+        NSRange equals = [pair rangeOfString:@"="];
+        if (equals.location == NSNotFound) continue;
+        NSString *name = [pair substringToIndex:equals.location];
+        if (![name isEqualToString:key]) continue;
+        NSString *value = [pair substringFromIndex:equals.location + 1];
+        value = [value stringByReplacingOccurrencesOfString:@"+"
+                                                 withString:@" "];
+        return [value stringByRemovingPercentEncoding] ?: value;
+    }
+    return nil;
+}
+
+static BOOL KREMCPOverlayScriptNameOK(NSString *name) {
+    if (![name isKindOfClass:NSString.class]) return NO;
+    if (name.length == 0 || name.length > 128) return NO;
+    if ([name containsString:@"/"] || [name containsString:@"\\"] ||
+        [name hasPrefix:@"."]) return NO;
+    if (!([name hasSuffix:@".js"] || [name hasSuffix:@".html"])) return NO;
+    NSCharacterSet *allowed = [NSCharacterSet
+        characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    return [name rangeOfCharacterFromSet:[allowed invertedSet]].location == NSNotFound;
+}
+
+static NSData *KREMCPReadOverlayScript(NSString *name) {
+    if (!KREMCPOverlayScriptNameOK(name)) return nil;
+    NSString *documents = [NSHomeDirectory()
+        stringByAppendingPathComponent:@"Documents"];
+    NSArray<NSString *> *candidates = @[
+        [[documents stringByAppendingPathComponent:@"scripts"]
+            stringByAppendingPathComponent:name],
+        [[documents stringByAppendingPathComponent:@"www"]
+            stringByAppendingPathComponent:name],
+        [documents stringByAppendingPathComponent:name],
+    ];
+    for (NSString *path in candidates) {
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (data.length) return data;
+    }
+    return nil;
+}
+
+static NSString *const kKREOverlayShimScript =
+    @"(function() {\n"
+    @"  if (window.__krwOverlayShim) return;\n"
+    @"  window.__krwOverlayShim = true;\n"
+    @"  window.h5gg_internel_version = 7.9;\n"
+    @"  function s(v) { return v === undefined || v === null ? '' : String(v); }\n"
+    @"  function xhr(cmd, args) {\n"
+    @"    try {\n"
+    @"      var x = new XMLHttpRequest();\n"
+    @"      x.open('POST', '/h5gg', false);\n"
+    @"      x.setRequestHeader('Content-Type', 'application/json');\n"
+    @"      x.send(JSON.stringify({cmd: cmd, args: args || []}));\n"
+    @"      if (x.status < 200 || x.status >= 300) return null;\n"
+    @"      return JSON.parse(x.responseText);\n"
+    @"    } catch (e) { return null; }\n"
+    @"  }\n"
+    @"  function h5(cmd, args) { return xhr('h5gg.' + cmd, args); }\n"
+    @"  function log(msg) { try { xhr('h5gg.overlayLog', [String(msg)]); } catch (e) {} }\n"
+    @"  window.alert = function(msg) { log('alert: ' + msg); };\n"
+    @"  window.confirm = function(msg) { log('confirm: ' + msg); return false; };\n"
+    @"  window.prompt = function(msg, def) { log('prompt: ' + msg); return def || ''; };\n"
+    @"  var h5gg = {\n"
+    @"    require: function(minver) { return !!h5('require', [Number(minver)]); },\n"
+    @"    setFloatTolerance: function(v) { h5('setFloatTolerance', [s(v)]); },\n"
+    @"    searchNumber: function(value, type, from, to) { h5('searchNumber', [s(value), s(type), s(from), s(to)]); },\n"
+    @"    searchNearby: function(value, type, range) { h5('searchNearby', [s(value), s(type), s(range)]); },\n"
+    @"    getValue: function(address, type) { var r = h5('getValue', [s(address), s(type)]); return r === null || r === undefined ? '' : String(r); },\n"
+    @"    setValue: function(address, value, type) { return !!h5('setValue', [s(address), s(value), s(type)]); },\n"
+    @"    editAll: function(value, type) { return Number(h5('editAll', [s(value), s(type)])) || 0; },\n"
+    @"    getResults: function(maxCount, skipCount) { var r = h5('getResults', [Number(maxCount) || 0, Number(skipCount) || 0]); return r || []; },\n"
+    @"    getResultsCount: function() { return Number(h5('getResultsCount', [])) || 0; },\n"
+    @"    clearResults: function() { h5('clearResults', []); },\n"
+    @"    getRangesList: function(filter) { var r = h5('getRangesList', [s(filter)]); return r || []; },\n"
+    @"    getProcList: function(filter) { return h5('getProcList', [s(filter)]); },\n"
+    @"    setTargetProc: function(pid) { return !!h5('setTargetProc', [s(pid)]); },\n"
+    @"    getLocalScripts: function() {\n"
+    @"      var r = h5('getLocalScripts', []) || [];\n"
+    @"      var out = [];\n"
+    @"      for (var i = 0; i < r.length; i++) {\n"
+    @"        out.push({name: r[i].name, path: location.origin + '/ui/script?name=' + encodeURIComponent(r[i].name)});\n"
+    @"      }\n"
+    @"      return out;\n"
+    @"    },\n"
+    @"    pickScriptFile: function(cb) { if (typeof cb === 'function') cb(''); },\n"
+    @"    loadPlugin: function() { log('loadPlugin is unsupported in overlay mode'); return null; },\n"
+    @"    makeTweak: function() { return 'overlay mode: save scripts with MCP save_script or Files app'; },\n"
+    @"    setWindowVisible: function(visible) { h5('overlay.setMenuVisible', [!!visible]); },\n"
+    @"    setWindowRect: function(x, y, w, h) { log('setWindowRect(' + x + ',' + y + ',' + w + ',' + h + ') ignored'); },\n"
+    @"    setWindowDrag: function() {},\n"
+    @"    setWindowTouch: function() {},\n"
+    @"    getWindowVisible: function() { var st = h5('overlay.status', []) || {}; return !st.menuHidden; },\n"
+    @"    setButtonImage: function() { return false; },\n"
+    @"    setButtonAction: function(fn) { window.__krwButtonAction = fn; },\n"
+    @"    setLayoutAction: function(cb) { if (typeof cb === 'function') { try { cb(window.innerWidth, window.innerHeight); } catch (e) {} } },\n"
+    @"    hud: {\n"
+    @"      enable: function(enabled) { return !!h5('hud.enable', [!!enabled]); },\n"
+    @"      ready: function() { return !!h5('hud.ready', []); },\n"
+    @"      clear: function() { h5('hud.clear', []); },\n"
+    @"      box: function(x, y, w, h, color, thickness) {\n"
+    @"        var a = [Number(x), Number(y), Number(w), Number(h), s(color)];\n"
+    @"        if (thickness !== undefined && thickness !== null) a.push(Number(thickness));\n"
+    @"        h5('hud.box', a);\n"
+    @"      },\n"
+    @"      text: function(x, y, text, color, size) {\n"
+    @"        var a = [Number(x), Number(y), s(text), s(color)];\n"
+    @"        if (size !== undefined && size !== null) a.push(Number(size));\n"
+    @"        h5('hud.text', a);\n"
+    @"      },\n"
+    @"      line: function(x1, y1, x2, y2, color, thickness) {\n"
+    @"        var a = [Number(x1), Number(y1), Number(x2), Number(y2), s(color)];\n"
+    @"        if (thickness !== undefined && thickness !== null) a.push(Number(thickness));\n"
+    @"        h5('hud.line', a);\n"
+    @"      },\n"
+    @"      commit: function() { return !!h5('hud.commit', []); },\n"
+    @"      startLoop: function(fn, ms) { return null; },\n"
+    @"      stopLoop: function(id) { return false; },\n"
+    @"      getSize: function() { return {width: window.innerWidth, height: window.innerHeight}; }\n"
+    @"    },\n"
+    @"    overlay: {\n"
+    @"      toggleMenu: function() { return !!h5('overlay.toggleMenu', []); },\n"
+    @"      setMenuVisible: function(v) { return !!h5('overlay.setMenuVisible', [!!v]); },\n"
+    @"      setIconVisible: function(v) { return !!h5('overlay.setIconVisible', [!!v]); },\n"
+    @"      status: function() { return h5('overlay.status', []) || {}; }\n"
+    @"    }\n"
+    @"  };\n"
+    @"  window.h5gg = h5gg;\n"
+    @"  window.krw = {\n"
+    @"    status: function() { return h5('status', []) || {}; },\n"
+    @"    call: xhr,\n"
+    @"    log: log\n"
+    @"  };\n"
+    @"  window.setWindowVisible = function(visible) { h5gg.overlay.setMenuVisible(!!visible); };\n"
+    @"  window.setWindowDrag = function() {};\n"
+    @"  window.setWindowRect = function(x, y, w, h) { h5gg.setWindowRect(x, y, w, h); };\n"
+    @"  window.setWindowTouch = function() {};\n"
+    @"  window.setButtonImage = function() { return false; };\n"
+    @"  window.setButtonAction = function(fn) { window.__krwButtonAction = fn; };\n"
+    @"  window.setLayoutAction = function(cb) { if (typeof cb === 'function') { try { cb(window.innerWidth, window.innerHeight); } catch (e) {} } };\n"
+    @"  window.setFloatButton = function() {};\n"
+    @"  window.setFloatWindow = function() {};\n"
+    @"  window.closeMenu = function() { h5gg.overlay.setMenuVisible(false); };\n"
+    @"  window.onerror = function(msg, src, line) { log('js error: ' + msg + ' @' + (src || '') + ':' + (line || 0)); };\n"
+    @"  log('overlay H5GG UI shim loaded: ' + location.href);\n"
+    @"})();";
+
+static NSString *const kKREIconHTMLString =
+    @"<!DOCTYPE html>\n"
+    @"<html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0,user-scalable=no\">\n"
+    @"<style>\n"
+    @"html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;\n"
+    @"-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;}\n"
+    @"#b{width:100%;height:100%;box-sizing:border-box;border-radius:15px;background:rgba(28,28,30,0.94);\n"
+    @"border:1.5px solid rgba(255,255,255,0.88);display:flex;align-items:center;justify-content:center;\n"
+    @"font:700 16px -apple-system,\"Helvetica Neue\",Arial,sans-serif;color:#fff;text-shadow:0 1px 2px #000;\n"
+    @"letter-spacing:0.5px;box-shadow:0 4px 12px rgba(0,0,0,0.45);}\n"
+    @"#b:active{background:rgba(0,122,255,0.96);transform:scale(0.95);}\n"
+    @"</style></head><body><div id=\"b\">H5</div>\n"
+    @"<script>\n"
+    @"(function(){\n"
+    @"  function post(cmd,args){\n"
+    @"    try{\n"
+    @"      var x=new XMLHttpRequest(); x.open('POST','/h5gg',false);\n"
+    @"      x.setRequestHeader('Content-Type','application/json');\n"
+    @"      x.send(JSON.stringify({cmd:cmd,args:args||[]}));\n"
+    @"      return x.status>=200&&x.status<300?x.responseText:'';\n"
+    @"    }catch(e){return '';}\n"
+    @"  }\n"
+    @"  var b=document.getElementById('b');\n"
+    @"  var last=0;\n"
+    @"  function tap(e){\n"
+    @"    if(e){e.preventDefault();e.stopPropagation();}\n"
+    @"    var now=Date.now(); if(now-last<180) return; last=now;\n"
+    @"    post('h5gg.overlay.toggleMenu',[]);\n"
+    @"    b.style.background='rgba(0,122,255,0.96)';\n"
+    @"    setTimeout(function(){b.style.background='rgba(28,28,30,0.94)';},160);\n"
+    @"  }\n"
+    @"  b.addEventListener('click',tap,false);\n"
+    @"  b.addEventListener('touchstart',function(e){tap(e);},{passive:false});\n"
+    @"  post('h5gg.overlayLog',['icon UI loaded']);\n"
+    @"})();\n"
+    @"</script></body></html>";
+
+static NSString *KREMCPOverlayIndexHTML(void) {
+    NSString *html = KREMCPReadResourceFile(@"Index.html");
+    NSString *jquery = KREMCPReadResourceFile(@"jquery.min.js");
+    if (!html.length) {
+        return @"<html><body style='background:#111;color:#eee;font-family:-apple-system'>"
+               @"<h2>KRW Engine</h2><p>H5GG Index.html is missing.</p></body></html>";
+    }
+    if (jquery.length) {
+        html = [html stringByReplacingOccurrencesOfString:@"var h5gg_jquery_stub;"
+                                               withString:jquery];
+    }
+    NSString *inject = [NSString stringWithFormat:
+        @"<script id=\"krw-overlay-shim\">\n%@\n</script>\n",
+        kKREOverlayShimScript];
+    NSRange headEnd = [html rangeOfString:@"</head>"];
+    if (headEnd.location != NSNotFound) {
+        html = [html stringByReplacingCharactersInRange:headEnd
+                                             withString:[inject stringByAppendingString:@"</head>"]];
+    } else {
+        html = [inject stringByAppendingString:html];
+    }
+    return html;
+}
+
+
 
 static NSString *KREMCPJSONString(id object) {
     if (!object) return nil;
@@ -1154,6 +1423,12 @@ static void *KREMCPAcceptThread(void *arg) {
         [KREMCPServer localIPv4Address], (unsigned)port];
 }
 
+- (NSString *)loopbackBaseURL {
+    uint16_t port = self.port ? self.port : 8765;
+    return [NSString stringWithFormat:@"http://127.0.0.1:%u",
+        (unsigned)port];
+}
+
 - (BOOL)startOnPort:(uint16_t)port error:(NSString **)error {
     if (error) *error = nil;
     [self.stateLock lock];
@@ -1275,6 +1550,137 @@ static void *KREMCPAcceptThread(void *arg) {
     if (body.length) KREWriteAll(client, body.bytes, body.length);
 }
 
+- (void)handleOverlayRequest:(int)client method:(NSString *)method
+                         path:(NSString *)path query:(NSString *)query
+                     bodyData:(NSData *)bodyData {
+    if ([path isEqualToString:@"/h5gg/toggleMenu"]) {
+        NSString *error = nil;
+        BOOL ok = KREHudToggleMenu(&error);
+        NSDictionary *reply = @{
+            @"ok": @(ok),
+            @"visible": @(KREHudMenuVisible()),
+            @"menuHidden": @(!KREHudMenuVisible()),
+            @"error": error ?: @"",
+        };
+        KRELogFormat(@"[overlay-http] /h5gg/toggleMenu ok=%d menuVisible=%d error=%@",
+            ok ? 1 : 0, KREHudMenuVisible() ? 1 : 0, error ?: @"");
+        NSData *body = [(KREMCPJSONString(reply) ?: @"{}")
+            dataUsingEncoding:NSUTF8StringEncoding];
+        [self sendResponse:client status:200 reason:@"OK"
+               contentType:@"application/json; charset=utf-8" body:body
+              extraHeaders:@"Cache-Control: no-store\r\n"];
+        return;
+    }
+    if ([path isEqualToString:@"/h5gg"]) {
+        if (![method isEqualToString:@"POST"]) {
+            NSData *body = [@"{\"error\":\"POST required\"}" dataUsingEncoding:NSUTF8StringEncoding];
+            [self sendResponse:client status:405 reason:@"Method Not Allowed"
+                   contentType:@"application/json" body:body extraHeaders:nil];
+            return;
+        }
+        NSString *requestBody = [[NSString alloc] initWithData:bodyData
+                                                      encoding:NSUTF8StringEncoding];
+        NSString *command = nil;
+        if (requestBody.length) {
+            id object = [NSJSONSerialization JSONObjectWithData:bodyData
+                                                        options:0 error:NULL];
+            if ([object isKindOfClass:NSDictionary.class] &&
+                [object[@"cmd"] isKindOfClass:NSString.class]) {
+                command = object[@"cmd"];
+            }
+        }
+        NSString *response = @"null";
+        @try {
+            if (requestBody.length) {
+                response = KREH5GGHandlePrompt(requestBody) ?: @"null";
+            }
+        } @catch (NSException *exception) {
+            KRELogFormat(@"[overlay-http] /h5gg exception cmd=%@: %@",
+                command ?: @"?", exception);
+            response = @"null";
+        }
+        NSString *commandKey = command ?: @"?";
+        NSString *preview = response.length > 160 ?
+            [[response substringToIndex:160] stringByAppendingString:@"..."] :
+            response;
+        KREMCPOverlayLogOnce([@"cmd:" stringByAppendingString:commandKey],
+            [NSString stringWithFormat:@"POST /h5gg cmd=%@ -> %@",
+                commandKey, preview],
+            [commandKey isEqualToString:@"h5gg.overlayLog"]);
+        NSData *body = [response dataUsingEncoding:NSUTF8StringEncoding];
+        [self sendResponse:client status:200 reason:@"OK"
+               contentType:@"application/json; charset=utf-8" body:body
+              extraHeaders:@"Cache-Control: no-store\r\n"];
+        return;
+    }
+    if (![method isEqualToString:@"GET"]) {
+        NSData *body = [@"{\"error\":\"method not allowed\"}" dataUsingEncoding:NSUTF8StringEncoding];
+        [self sendResponse:client status:405 reason:@"Method Not Allowed"
+               contentType:@"application/json" body:body extraHeaders:nil];
+        return;
+    }
+    if ([path isEqualToString:@"/ui/index.html"] ||
+        [path isEqualToString:@"/ui/"] || [path isEqualToString:@"/ui"]) {
+        NSString *html = KREMCPOverlayIndexHTML();
+        NSData *body = [html dataUsingEncoding:NSUTF8StringEncoding];
+        KREMCPOverlayLogOnce(@"ui:index.html",
+            [NSString stringWithFormat:@"GET /ui/index.html -> %lu bytes (H5GG Index + overlay shim)",
+                (unsigned long)body.length], NO);
+        [self sendResponse:client status:200 reason:@"OK"
+               contentType:@"text/html; charset=utf-8" body:body
+              extraHeaders:@"Cache-Control: no-store\r\n"];
+        return;
+    }
+    if ([path isEqualToString:@"/ui/icon.html"]) {
+        NSData *body = [kKREIconHTMLString dataUsingEncoding:NSUTF8StringEncoding];
+        KREMCPOverlayLogOnce(@"ui:icon.html",
+            [NSString stringWithFormat:@"GET /ui/icon.html -> %lu bytes",
+                (unsigned long)body.length], NO);
+        [self sendResponse:client status:200 reason:@"OK"
+               contentType:@"text/html; charset=utf-8" body:body
+              extraHeaders:@"Cache-Control: no-store\r\n"];
+        return;
+    }
+    if ([path hasPrefix:@"/ui/assets/"]) {
+        NSString *name = [path substringFromIndex:[@"/ui/assets/" length]];
+        name = [name stringByRemovingPercentEncoding] ?: name;
+        NSString *text = KREMCPReadResourceFile(name);
+        if (text.length) {
+            NSData *body = [text dataUsingEncoding:NSUTF8StringEncoding];
+            NSString *contentType = [name hasSuffix:@".js"] ?
+                @"application/javascript; charset=utf-8" :
+                ([name hasSuffix:@".html"] ? @"text/html; charset=utf-8" :
+                 @"text/plain; charset=utf-8");
+            KREMCPOverlayLogOnce([@"ui:asset:" stringByAppendingString:name],
+                [NSString stringWithFormat:@"GET /ui/assets/%@ -> %lu bytes",
+                    name, (unsigned long)body.length], NO);
+            [self sendResponse:client status:200 reason:@"OK"
+                   contentType:contentType body:body
+                  extraHeaders:@"Cache-Control: no-store\r\n"];
+            return;
+        }
+    }
+    if ([path isEqualToString:@"/ui/script"]) {
+        NSString *name = KREMCPQueryValue(query, @"name");
+        NSData *body = name.length ? KREMCPReadOverlayScript(name) : nil;
+        if (body.length) {
+            NSString *contentType = [name hasSuffix:@".js"] ?
+                @"application/javascript; charset=utf-8" :
+                @"text/html; charset=utf-8";
+            KREMCPOverlayLogOnce([@"ui:script:" stringByAppendingString:name],
+                [NSString stringWithFormat:@"GET /ui/script name=%@ -> %lu bytes",
+                    name, (unsigned long)body.length], NO);
+            [self sendResponse:client status:200 reason:@"OK"
+                   contentType:contentType body:body
+                  extraHeaders:@"Cache-Control: no-store\r\n"];
+            return;
+        }
+    }
+    NSData *body = [@"{\"error\":\"not found\"}" dataUsingEncoding:NSUTF8StringEncoding];
+    [self sendResponse:client status:404 reason:@"Not Found"
+           contentType:@"application/json" body:body extraHeaders:nil];
+}
+
 - (void)handleClient:(int)client {
     NSMutableData *requestData = [NSMutableData data];
     uint8_t buffer[4096];
@@ -1316,9 +1722,14 @@ static void *KREMCPAcceptThread(void *arg) {
         return;
     }
     NSString *method = requestLine[0];
-    NSString *path = requestLine[1];
-    NSRange query = [path rangeOfString:@"?"];
-    if (query.location != NSNotFound) path = [path substringToIndex:query.location];
+    NSString *fullPath = requestLine[1];
+    NSString *path = fullPath;
+    NSString *queryString = @"";
+    NSRange queryRange = [path rangeOfString:@"?"];
+    if (queryRange.location != NSNotFound) {
+        queryString = [path substringFromIndex:queryRange.location + 1];
+        path = [path substringToIndex:queryRange.location];
+    }
     NSMutableDictionary<NSString *, NSString *> *headers = [NSMutableDictionary dictionary];
     for (NSUInteger i = 1; i < lines.count; ++i) {
         NSRange colon = [lines[i] rangeOfString:@":"];
@@ -1351,6 +1762,26 @@ static void *KREMCPAcceptThread(void *arg) {
     }
     if (bodyData.length > contentLength) {
         [bodyData setLength:contentLength];
+    }
+
+    // Local overlay UI endpoints (only accepted from 127.0.0.1/::1):
+    //   GET  /ui/index.html, /ui/icon.html, /ui/assets/<name>, /ui/script?name=
+    //   POST /h5gg  (sync XHR from the SpringBoard WebView, h5gg.* commands)
+    //   GET/POST /h5gg/toggleMenu
+    BOOL loopbackPeer = KREMCPPeerIsLoopback(client);
+    BOOL overlayUIPath = [path hasPrefix:@"/ui/"] || [path isEqualToString:@"/ui"];
+    BOOL overlayAPIPath = [path isEqualToString:@"/h5gg"] ||
+        [path isEqualToString:@"/h5gg/toggleMenu"];
+    if (overlayUIPath || overlayAPIPath) {
+        if (!loopbackPeer) {
+            NSData *body = [@"{\"error\":\"overlay endpoints are loopback only\"}" dataUsingEncoding:NSUTF8StringEncoding];
+            [self sendResponse:client status:403 reason:@"Forbidden"
+                   contentType:@"application/json" body:body extraHeaders:nil];
+            return;
+        }
+        [self handleOverlayRequest:client method:method path:path
+                             query:queryString bodyData:bodyData];
+        return;
     }
 
     // Authentication: Bearer token or X-API-Key.

@@ -1,6 +1,6 @@
 # KRW Engine
 
-非脱獄 iOS 27 向けの汎用チートエンジン（H5GG ライクなメモリエディタ / モッドエンジン）v0.4。
+非脱獄 iOS 27 向けの汎用チートエンジン（H5GG ライクなメモリエディタ / モッドエンジン）v0.5。
 H5GG の JB 版が dylib インジェクションで行っていることを、[Terminus](https://github.com/Revealer-team/Terminus)
 の kernel R/W で非 JB のまま実現する「H5GG 外部版」。GPL-3.0（上流 Terminus の license / credits を保持）。
 UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide）の HTML5 UI と
@@ -77,6 +77,89 @@ UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide�
   斜線）を commit する（`ms` 既定 500）。`hud_stop_loop` は `id` 省略で全ループ停止。
 - ホスト単体テスト `_tools/hud_stage_test.c`（色パース、引数検証/ドロップ、既定値、UTF-8 境界、
   水平/垂直/斜線 geometry、キャップ）を追加し、GitHub Actions で Xcode ビルド前に実行。
+
+## v0.5 での変更（GlobalView 相当: SpringBoard オーバーレイの H5GG アイコン + HTML モッドメニュー）
+
+オーナー指摘（v0.4 実機: in-app の H5GG UI が拡大表示される / 小さなアイコンをオーバーレイで
+期待）と方針修正（アイコンでアプリを前面化するのではなく、元 H5GG GlobalView と同じく
+**アイコンと HTML モッドメニューを両方 SpringBoard オーバーレイに出してゲーム上で開閉**）に
+対応したもの。アイコン→アプリ前面化は実装していない。
+
+- **SpringBoard 上の 3 種の窓**（すべて RemoteCall、タッチ貫通は HUD のみ）:
+  - HUD: `AXUIPassiveWindow`（既存、`KRWEngineHud`、level 1000000、userInteractionEnabled=NO、
+    タッチ貫通、commit でプール UIView を差分更新）。
+  - **メニュー窓**: 通常 `UIWindow`（`KRWEngineMenu`、level 1000001、約 370×600pt、
+    画面中央 y≈170、初期 hidden）。中身は SpringBoard 内で生成した `WKWebView`
+    （無ければ `WebKit.framework` を dlopen、それでも失敗時は `UIWebView` フォールバック）で
+    `http://127.0.0.1:<port>/ui/index.html` を表示。H5GG `Index.html` + jQuery を配信し、
+    overlay 用 `h5gg` shim を注入。
+  - **アイコン窓**: 通常 `UIWindow`（`KRWEngineIcon`、level 1000002、56×56pt、右端 x=画面幅-66,
+    y=130、初期表示 ON）。中身は別 `WKWebView`/`UIWebView` で `/ui/icon.html`（丸角 H5 ボタン）。
+    タップすると sync XHR で `POST /h5gg {"cmd":"h5gg.overlay.toggleMenu"}` →
+    アプリが RemoteCall でメニュー窓の `setHidden:` を反転（**アイコンのタップで respring しない**。
+    EXIT は従来どおり左上 `KRWEngineHudExit` 80×80、`terminateWithSuccess`）。
+  - WebView が SpringBoard で作れない場合はログに probe 結果（WKWebView / dlopen /
+    WKWebViewConfiguration / UIWebView）を残し、アイコンはプレーンな H5 ボタン（タップ不動作）に
+    フォールバック。メニュー窓は作成失敗をログして HUD/アイコンのみ継続。
+  - 窓は `accessibilityIdentifier` でスキャンして再利用（再 enable / 再起動後の同一ブートでも
+    idempotent）。メニューは初期 hidden、HUD disable で HUD+EXIT+メニューを hide（アイコンは残す）、
+    アイコン hide でアイコン+メニューを hide。
+- **ローカル HTTP サーバ（KREMCPServer を共用、既定 8765）**:
+  - overlay 有効化時にサーバが停止していれば自動起動（8765、既に MCP が別ポートで動作中ならその
+    ポート）。`/ui/*` と `/h5gg*` は **ループバック（127.0.0.1 / ::1）からのみ**受け付け、MCP の
+    Bearer トークンは不要（外部 LAN からは 403）。`/mcp` は従来どおりトークン必須。
+  - `GET /ui/index.html` … H5GG `Index.html`（jQuery をインライン化、overlay shim を head に注入）。
+  - `GET /ui/icon.html` … 56×56 アイコン HTML（タップで `toggleMenu`）。
+  - `GET /ui/assets/<name>` … www/バンドルのアセット。
+  - `GET /ui/script?name=<file>` … `Documents/scripts` → `Documents/www` → `Documents` の
+    `.js`/`.html`（ファイル名検証済み）を配信。overlay shim の `h5gg.getLocalScripts()` は
+    `path` を `http://127.0.0.1:<port>/ui/script?name=...` に書き換えるため、H5GG Index の
+    「加载脚本」から `Documents/scripts` の mod JS/HTML を SpringBoard WebView に読み込める
+    （MCP `save_script` で保存したスクリプトもここに現れる）。
+  - `POST /h5gg` … JSON `{cmd:"h5gg.<name>", args:[...]}` を `KREH5GGHandlePrompt` に渡し、
+    既存の H5GG エンジン（検索・読み書き・範囲・プロセス・hud.*・overlay.*）の結果を JSON で返す。
+  - `GET/POST /h5gg/toggleMenu` … メニュー開閉の直接エンドポイント。
+  - ログ: `[overlay-http] GET /ui/index.html ...` / `[overlay-http] POST /h5gg cmd=... -> ...`
+    （コマンド/URL ごとに最初の 2 回 + 100 回ごと）、ページ内 JS のログ・alert は
+    `h5gg.overlayLog` → `[overlay-ui] ...` として Log と `get_logs` に出る。
+- **overlay 用 `h5gg` shim**（`mcp_server.m` の `kKREOverlayShimScript`）:
+  - sync XHR で `/h5gg` を叩き、`h5gg.require/setFloatTolerance/searchNumber/searchNearby/getValue/
+    setValue/editAll/getResults/getResultsCount/clearResults/getRangesList/getProcList/setTargetProc/
+    getLocalScripts/hud.*/overlay.*` を提供。read-only 既定・write オプトインの規則は in-app と同一
+    （`setValue`/`editAll`/`hud` と書込みは `KREWriteAccessEnabled()` で拒否）。
+  - レガシー H5GG UI 関数 `setWindowVisible(v)`（メニュー開閉）、`setWindowRect`（ログのみ）、
+    `setWindowDrag`/`setWindowTouch`/`setButtonImage`/`setButtonAction`/`setLayoutAction`/
+    `closeMenu`/`setFloatButton`/`setFloatWindow` を用意。`hud.startLoop` は overlay ページでは
+    `null` を返し、既存オーバーレイ JS は `setInterval` にフォールバック（SpringBoard は常に前面
+    プロセスなので WebView タイマーが動く想定。実機未検証）。`window.alert/confirm/prompt` は
+    ブロックしないようログ化。
+- **設定と自動表示**: Settings に「Floating H5 icon + H5GG menu」トグル（既定 ON）。
+  Run Exploit 成功後に自動でアイコン+メニュー窓を作成・表示する（HUD/EXIT は `h5gg.hud.enable` /
+  MCP `hud_enable` 時、または既存 Settings の overlay トグル ON 時にも作成）。OFF でアイコン+
+  メニューを hide。
+- **バックグラウンド keep-alive との関係**: ゲームを前面にしたまま overlay メニュー/検索/HUD を
+  使うには Settings の Background keep-alive を ON にしておく必要がある（音声バックグラウンドで
+  アプリが動き続け、127.0.0.1 HTTP サーバ・RemoteCall・WebView メニュー/アイコンが応答し続ける）。
+  OFF の場合は背景遷移でサーバ・HUD ループ・KRW を停止するため、SpringBoard の窓は残っても
+  メニュー/アイコンは inert になる。ログに
+  `[keepalive] background: keeping KRW/overlay server/WebView menu+icon alive; ... server=1 ...`、
+  `[keepalive] foreground: ...`、`[hud] JS loop <id> tick=N bg=1 result=...` を追加。
+- **HUD が Home/他アプリ上で見えるかの解析ログ**: `AXUIPassiveWindow` 作成時に
+  `RC DUO HUD create HUD window=0x... scene=0x... class=AXUIPassiveWindow level=1000000`、
+  enable 時に実際の `isHidden` を読んで
+  `RC DUO HUD action=enable hud=0x... hidden=0 exit=0x... hidden=0 icon=0x... hidden=0 menu=0x... hidden=1 ...`、
+  初回 commit 時に `RC DUO HUD commit hud=0x... hidden=0 scene=0x... level=1000000 boxes=...`、
+  menu toggle 時に `RC DUO HUD action=menu-toggle menu=0x... hidden=1->0 level=1000001 ...` を記録。
+  HUD 窓は enable 時に画面全体 frame `{0,0,screenW,screenH}`、`userInteractionEnabled=NO`、
+  `multipleTouchEnabled=NO`、`exclusiveTouch=NO`、背景クリアを明示設定する（v0.4 は
+  initWithWindowScene 任せで frame 未設定だったため、明示 frame 設定を追加）。
+  `RC DUO HUD webview kind=WKWebView|UIWebView ... url=...` と `[overlay-http]` ログで
+  SpringBoard WebView の生成・読み込み・h5gg 疎通を追える。
+- **in-app H5GG HTML の見た目修正**: `web_shell.m` で `html{zoom:1.2}` を 1 に戻し、
+  HTML を中央寄せの 392×660 CSS px パネル（角丸 14、影、暗色背景 #0b0d12）に再スタイル、
+  `webView.pageZoom=0.88`、scrollView の bounce/インセット調整を実施。カスタム
+  `load_html`/`load_url` ページは pageZoom=1.0 の全画面表示に戻す。in-app WKWebView は設定/ログ
+  およびフォールバック用で、メインのメニューはオーバーレイ側。
 
 ## 安全方針（必ず守る制約）
 
@@ -410,6 +493,29 @@ copyout サイズ（104 words = 0x1a0 bytes）と異なる。そのため `sourc
 - v0.4 MCP hud ツール: `tools/list` 追加、`hud_enable/disable/ready/clear/box/text/line/commit/status/
   start_loop/stop_loop` の疎通、`hud_start_loop` テストパターンの表示、`hud_stop_loop`、eval_js 経由の
   HUD。`_tools/mcp_client.py` は hud ツール名の存在確認まで含む（実行は実機 or macOS）。
+- v0.5 オーバーレイ H5GG アイコン + メニュー: Run Exploit 後の自動表示（または Settings トグル）、
+  `KRWEngineIcon` アイコン窓（level 1000002、56×56、右端 y=130）と `KRWEngineMenu` メニュー窓
+  （level 1000001、約 370×600、初期 hidden）の画面表示・位置・タッチ操作性（ゲーム/Home 上）、
+  アイコンタップでのメニュー開閉（`/h5gg` → `toggleMenu` → RemoteCall setHidden）、メニュー側
+  の H5GG Index 表示・jQuery・overlay shim、`h5gg.*`（検索/値読み/プロセス選択/レンジ/書込み拒否）、
+  `setWindowVisible`/`setWindowRect`/`setButtonAction` 等のレガシー UI 関数、`Documents/scripts` の
+  「加载脚本」HTTP 読み込み、EXIT ボタンとの共存（EXIT は左上 {0,80,80,80} のまま）、HUD commit と
+  メニュー/アイコンの同時表示。
+- v0.5 SpringBoard WebView probe: `objc_getClass(WKWebView)` / dlopen WebKit.framework /
+  `WKWebViewConfiguration` / `UIWebView` の実機結果、`initWithFrame:configuration:`（CGRect の
+  FP レジスタ seeding + KVC frame）で WKWebView が生成・表示されるか、WKWebView の読み込み
+  （http://127.0.0.1:<port>/ui/index.html への ATS/ループバックアクセス）、`loadRequest:` の成否、
+  失敗時の UIWebView フォールバック、アイコンのプレーン UIButton フォールバック、タッチイベントが
+  SpringBoard WebView に届くか、sync XHR の動作・タイムアウト感、ページ内 alert 抑止。
+- v0.5 背景 keep-alive: keep-alive ON でゲーム前面でも 127.0.0.1 サーバ・メニュー/アイコン WebView・
+  アイコンタップ開閉・HUD 更新が継続するか（ログ `[keepalive] background`、`[overlay-http]`、
+  `RC DUO HUD`、`[hud] JS loop ... bg=1`）、OFF 時の inert 化、バッテリー/watchdog、OS による
+  バックグラウンド終了時の挙動。
+- v0.5 HUD が Home/他アプリ上で見えるか: `RC DUO HUD create HUD window=...` /
+  `action=enable ... hidden=0` / `commit ... hidden=0 scene=... level=1000000` ログと実際の見え方
+  （AXUIPassiveWindow の scene/frame/windowLevel、SpringBoard windowScene の選択、keep-alive OFF
+  で背景移行した場合の静的表示と inert 化）。in-app の H5GG パネル表示（392×660、pageZoom 0.88）
+  の見え方も確認。
 - スクリプト実行・`Documents/scripts` 永続化・設定シートの各トグル・バックグラウンド遷移時の
   クリーンアップと MCP 停止。
 
@@ -484,8 +590,8 @@ app/
   hud_engine.[hm]               h5gg.hud エンジン・ネイティブ GCD ループ・MCP テストループ・スレッド間ロック
   engine_script.[hm]            （v0.1 の JSC スクリプトブリッジ。本ビルドでは未使用）
   h5gg_engine.[hm]              H5GG 互換 h5gg.* エンジン（Terminus バックエンド）
-  web_shell.[hm]                WKWebView シェル + prompt 同期ブリッジ + h5gg JS 注入
-  mcp_server.[hm]               LAN MCP サーバ（POSIX HTTP + JSON-RPC 2.0 + tools）
+  web_shell.[hm]                in-app WKWebView シェル（H5GG パネル表示: 392×660 / pageZoom 0.88）+ prompt 同期ブリッジ
+  mcp_server.[hm]               LAN MCP（JSON-RPC 2.0）+ overlay ローカル HTTP（/ui/*, /h5gg, /h5gg/toggleMenu, loopback 限定）
   demo_target.[hm]              Terminus demo 由来の live layout 解決
   remotecall/                   Terminus demo 由来の Duo RemoteCall + AXUIPassiveWindow overlay
   info.plist / Assets.xcassets

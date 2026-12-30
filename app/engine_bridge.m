@@ -28,7 +28,7 @@ static NSObject *KREBridgeLock(void) {
 }
 
 NSString *KREEngineVersion(void) {
-    return @"0.4.0";
+    return @"0.5.0";
 }
 
 void KRESetAttachedProcess(pid_t pid, NSString *name) {
@@ -354,6 +354,15 @@ BOOL KRESetOverlayEnabled(BOOL enable, void (^progress)(NSInteger),
             enable ? @"ON" : @"OFF", message]);
         return NO;
     }
+    NSString *iconError = nil;
+    if (!KREHudShowLauncherIcon(enable, &iconError)) {
+        log([NSString stringWithFormat:@"overlay %@: launcher icon %@ failed: %@",
+            enable ? @"ON" : @"OFF", enable ? @"show" : @"hide",
+            iconError ?: @"unknown error"]);
+    } else {
+        log([NSString stringWithFormat:@"overlay %@: launcher icon %@ (KRWEngineIcon 48x48)",
+            enable ? @"ON" : @"OFF", enable ? @"shown" : @"hidden"]);
+    }
     log([NSString stringWithFormat:@"overlay %@ complete", enable ? @"ON" : @"OFF"]);
     return YES;
     } @finally {
@@ -362,7 +371,8 @@ BOOL KRESetOverlayEnabled(BOOL enable, void (^progress)(NSInteger),
 }
 
 BOOL KREHudApply(NSArray<NSDictionary<NSString *, id> *> *primitives,
-                 NSInteger action, NSString **error) {
+                 NSInteger action, double screenWidth, double screenHeight,
+                 NSString *baseURL, NSString **error) {
     if (error) *error = nil;
     NSRecursiveLock *workerLock = KREDuoWorkerLock();
     [workerLock lock];
@@ -397,7 +407,7 @@ BOOL KREHudApply(NSArray<NSDictionary<NSString *, id> *> *primitives,
             return NO;
         }
         BOOL passed = krw_duo_hud_apply(primitives, action,
-            ^(NSString *line) {
+            screenWidth, screenHeight, baseURL, ^(NSString *line) {
                 if ([line containsString:@"FAIL"] ||
                     [line containsString:@"ERROR"] ||
                     [line containsString:@"HUD "]) {

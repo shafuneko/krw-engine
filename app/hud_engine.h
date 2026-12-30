@@ -39,6 +39,20 @@ FOUNDATION_EXPORT void KREHudStopAllLoops(void);
 FOUNDATION_EXPORT BOOL KREHudStartTestLoop(double ms,
                                            NSString * _Nullable * _Nullable error);
 
+/// Shows (YES) or hides (NO) the 48x48 SpringBoard floating launcher icon
+/// (UIWindow with accessibilityIdentifier "KRWEngineIcon", level 1000002).
+/// Tapping the icon activates KRW Engine via a probed SBApplication 0-arg
+/// selector (activate/launch/resume...). Does not change HUD ready state.
+FOUNDATION_EXPORT BOOL KREHudShowLauncherIcon(BOOL visible,
+                                              NSString * _Nullable * _Nullable error);
+
+/// Toggle / set the SpringBoard floating H5GG menu window visibility.
+/// The icon page calls this via sync XHR /h5gg h5gg.overlay.toggleMenu.
+FOUNDATION_EXPORT BOOL KREHudToggleMenu(NSString * _Nullable * _Nullable error);
+FOUNDATION_EXPORT BOOL KREHudSetMenuVisible(BOOL visible,
+                                            NSString * _Nullable * _Nullable error);
+FOUNDATION_EXPORT BOOL KREHudMenuVisible(void);
+
 /// Clears ready/enabled state and stops all loops (called when KRW stops).
 FOUNDATION_EXPORT void KREHudResetForStop(void);
 

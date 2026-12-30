@@ -3,6 +3,7 @@
 #import "engine_bridge.h"
 #import "engine_log.h"
 #import "hud_stage.h"
+#import "mcp_server.h"
 #import "web_shell.h"
 
 #import <UIKit/UIKit.h>
@@ -20,6 +21,7 @@
 @property (nonatomic, assign) double screenWidth;
 @property (nonatomic, assign) double screenHeight;
 @property (nonatomic, assign) unsigned long long tick;
+@property (nonatomic, assign) unsigned long long completed;
 @end
 
 @implementation KREHudNativeLoop
@@ -29,6 +31,8 @@ static NSRecursiveLock *gHudEngineLock = nil;
 static KREHudStage gHudStage;
 static _Atomic BOOL gHudReadyAtomic = NO;
 static _Atomic BOOL gHudEnabledAtomic = NO;
+static _Atomic BOOL gHudIconVisibleAtomic = NO;
+static _Atomic BOOL gHudMenuVisibleAtomic = NO;
 static NSString *gHudLastError = nil;
 static NSString *gHudWindowClass = @"AXUIPassiveWindow";
 static NSInteger gHudWindowLevel = 1000000;
@@ -64,6 +68,43 @@ static double KREHudClampInterval(double ms, double fallback) {
     return ms;
 }
 
+static BOOL KREHudEnsureOverlayServer(NSString **baseURLOut, NSString **error) {
+    KREMCPServer *server = [KREMCPServer sharedServer];
+    if (!server.running) {
+        NSString *startError = nil;
+        if (![server startOnPort:8765 error:&startError]) {
+            NSString *message = [NSString stringWithFormat:
+                @"overlay HTTP server start failed: %@",
+                startError ?: @"unknown error"];
+            if (error) *error = message;
+            KRELogFormat(@"[hud] %@", message);
+            return NO;
+        }
+        KRELogFormat(@"[hud] overlay HTTP server auto-started on %@ (loopback only for /ui and /h5gg)",
+            [server loopbackBaseURL]);
+    }
+    if (baseURLOut) *baseURLOut = [server loopbackBaseURL];
+    return YES;
+}
+
+static void KREHudScreenSize(double *widthOut, double *heightOut) {
+    __block double width = 390.0, height = 844.0;
+    void (^read)(void) = ^{
+        CGSize size = UIScreen.mainScreen.bounds.size;
+        if (size.width > 0 && size.height > 0) {
+            width = size.width;
+            height = size.height;
+        }
+    };
+    if ([NSThread isMainThread]) {
+        read();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), read);
+    }
+    if (widthOut) *widthOut = width;
+    if (heightOut) *heightOut = height;
+}
+
 BOOL KREHudReady(void) {
     return atomic_load_explicit(&gHudReadyAtomic, memory_order_acquire);
 }
@@ -89,8 +130,16 @@ BOOL KREHudEnable(BOOL enabled, NSString **error) {
         if (!enabled) {
             KREHudStopAllLoops();
         }
+        double screenWidth = 0, screenHeight = 0;
+        KREHudScreenSize(&screenWidth, &screenHeight);
+        NSString *baseURL = nil;
+        if (enabled && !KREHudEnsureOverlayServer(&baseURL, error)) {
+            KREHudSetState(NO, NO);
+            return NO;
+        }
         NSString *reason = nil;
-        BOOL ok = KREHudApply(nil, enabled ? 1 : 2, &reason);
+        BOOL ok = KREHudApply(nil, enabled ? 1 : 2, screenWidth, screenHeight,
+                              baseURL, &reason);
         if (!ok) {
             KREHudSetState(NO, NO);
             gHudLastError = reason ?: (enabled ? @"HUD enable failed"
@@ -102,12 +151,19 @@ BOOL KREHudEnable(BOOL enabled, NSString **error) {
         }
         if (enabled) {
             KREHudSetState(YES, YES);
+            atomic_store_explicit(&gHudIconVisibleAtomic, YES,
+                                  memory_order_release);
+            atomic_store_explicit(&gHudMenuVisibleAtomic, NO,
+                                  memory_order_release);
             gHudLastError = nil;
-            KRELogWrite(@"[hud] enabled (windowClass=AXUIPassiveWindow level=1000000)");
+            KRELogFormat(@"[hud] enabled (HUD=AXUIPassiveWindow level=1000000 screen=%.0fx%.0f icon=KRWEngineIcon menu=KRWEngineMenu hidden base=%@)",
+                screenWidth, screenHeight, baseURL ?: @"");
         } else {
             KREHudSetState(NO, NO);
+            atomic_store_explicit(&gHudMenuVisibleAtomic, NO,
+                                  memory_order_release);
             gHudLastError = nil;
-            KRELogWrite(@"[hud] disabled");
+            KRELogWrite(@"[hud] disabled (HUD+EXIT+menu hidden; launcher icon stays)");
         }
         return YES;
     } @finally {
@@ -213,8 +269,11 @@ BOOL KREHudCommit(NSString **error) {
         }
         NSArray<NSDictionary<NSString *, id> *> *primitives =
             KREHudBuildFrameLocked();
+        double screenWidth = 0, screenHeight = 0;
+        KREHudScreenSize(&screenWidth, &screenHeight);
         NSString *reason = nil;
-        if (!KREHudApply(primitives, 0, &reason)) {
+        if (!KREHudApply(primitives, 0, screenWidth, screenHeight, nil,
+                         &reason)) {
             gHudLastError = reason ?: @"HUD commit failed";
             KREHudSetState(NO, NO);
             KRELogFormat(@"[hud] commit failed: %@", gHudLastError);
@@ -264,6 +323,21 @@ NSDictionary<NSString *, id> *KREHudStatus(void) {
                 @"js": KREHudLoopIDsLocked(YES),
                 @"native": KREHudLoopIDsLocked(NO),
             },
+            @"menuVisible": @(KREHudMenuVisible()),
+            @"launcherIcon": @{
+                @"visible": @(atomic_load_explicit(
+                    &gHudIconVisibleAtomic, memory_order_acquire)),
+                @"windowClass": @"UIWindow",
+                @"level": @1000002,
+                @"size": @"56x56",
+            },
+            @"menuWindow": @{
+                @"visible": @(KREHudMenuVisible()),
+                @"windowClass": @"UIWindow",
+                @"level": @1000001,
+                @"webView": @"WKWebView/UIWebView",
+                @"url": @"/ui/index.html",
+            },
         };
     } @finally {
         [lock unlock];
@@ -300,10 +374,23 @@ static void KREHudJSLoopFire(KREHudNativeLoop *loop) {
             @"(function(){try{var f=(window.__krwHudLoopFns||{})['%@'];if(typeof f==='function')f();}catch(e){try{console.log('hud loop error',e);}catch(_){}}})()",
             loopId];
         [web evaluateJavaScript:code completion:^(id result, NSError *error) {
-            @synchronized(loop) { loop.busy = NO; }
+            unsigned long long completed = 0;
+            @synchronized(loop) {
+                loop.busy = NO;
+                completed = ++loop.completed;
+            }
             if (error) {
                 KRELogFormat(@"[hud] JS loop %@ error: %@", loopId,
                     error.localizedDescription ?: @"unknown");
+                return;
+            }
+            if (completed == 1 || completed % 150 == 0) {
+                UIApplicationState state =
+                    UIApplication.sharedApplication.applicationState;
+                KRELogFormat(@"[hud] JS loop %@ tick=%llu bg=%d result=%@",
+                    loopId, completed,
+                    state == UIApplicationStateBackground ? 1 : 0,
+                    result ? [result description] : @"nil");
             }
         }];
     });
@@ -444,6 +531,75 @@ BOOL KREHudStartTestLoop(double ms, NSString **error) {
     }
 }
 
+BOOL KREHudShowLauncherIcon(BOOL visible, NSString **error) {
+    if (error) *error = nil;
+    NSRecursiveLock *lock = KREHudLock();
+    [lock lock];
+    @try {
+        double screenWidth = 0, screenHeight = 0;
+        KREHudScreenSize(&screenWidth, &screenHeight);
+        NSString *baseURL = nil;
+        if (visible && !KREHudEnsureOverlayServer(&baseURL, error)) {
+            return NO;
+        }
+        NSString *reason = nil;
+        if (!KREHudApply(nil, visible ? 3 : 4, screenWidth, screenHeight,
+                         baseURL, &reason)) {
+            gHudLastError = reason ?: @"launcher icon update failed";
+            KRELogFormat(@"[hud] launcher icon %@ failed: %@",
+                visible ? @"show" : @"hide", gHudLastError);
+            if (error) *error = gHudLastError;
+            return NO;
+        }
+        atomic_store_explicit(&gHudIconVisibleAtomic, visible ? YES : NO,
+                              memory_order_release);
+        if (!visible) {
+            atomic_store_explicit(&gHudMenuVisibleAtomic, NO,
+                                  memory_order_release);
+        }
+        KRELogFormat(@"[hud] launcher icon %@ (KRWEngineIcon level=1000002 size=56x56 screen=%.0fx%.0f base=%@)",
+            visible ? @"shown" : @"hidden", screenWidth, screenHeight,
+            baseURL ?: @"");
+        return YES;
+    } @finally {
+        [lock unlock];
+    }
+}
+
+BOOL KREHudMenuVisible(void) {
+    return atomic_load_explicit(&gHudMenuVisibleAtomic, memory_order_acquire);
+}
+
+BOOL KREHudSetMenuVisible(BOOL visible, NSString **error) {
+    if (error) *error = nil;
+    NSRecursiveLock *lock = KREHudLock();
+    [lock lock];
+    @try {
+        if (KREHudMenuVisible() == visible) return YES;
+        double screenWidth = 0, screenHeight = 0;
+        KREHudScreenSize(&screenWidth, &screenHeight);
+        NSString *reason = nil;
+        if (!KREHudApply(nil, 5, screenWidth, screenHeight, nil, &reason)) {
+            gHudLastError = reason ?: @"menu toggle failed";
+            KRELogFormat(@"[hud] menu %@ failed: %@",
+                visible ? @"open" : @"close", gHudLastError);
+            if (error) *error = gHudLastError;
+            return NO;
+        }
+        atomic_store_explicit(&gHudMenuVisibleAtomic, visible ? YES : NO,
+                              memory_order_release);
+        KRELogFormat(@"[hud] menu %@ (KRWEngineMenu level=1000001)",
+            visible ? @"opened" : @"closed");
+        return YES;
+    } @finally {
+        [lock unlock];
+    }
+}
+
+BOOL KREHudToggleMenu(NSString **error) {
+    return KREHudSetMenuVisible(!KREHudMenuVisible(), error);
+}
+
 BOOL KREHudStopLoop(NSString *loopId) {
     NSRecursiveLock *lock = KREHudLock();
     [lock lock];
@@ -482,6 +638,8 @@ void KREHudResetForStop(void) {
     [lock lock];
     @try {
         KREHudSetState(NO, NO);
+        atomic_store_explicit(&gHudMenuVisibleAtomic, NO,
+                              memory_order_release);
         krehud_stage_reset(&gHudStage);
         gHudLastError = @"KRW stopped";
     } @finally {
