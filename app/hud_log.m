@@ -164,7 +164,7 @@ void HudLogClear(void) {
     if (handle) {
         @try {
             [handle truncateFileAtOffset:0];
-            [handle seekToStartOfFile];
+            [handle seekToFileOffset:0];
         } @catch (__unused NSException *exception) {
         }
     }
