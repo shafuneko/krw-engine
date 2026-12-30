@@ -3291,9 +3291,16 @@ static uint64_t gRCDuoHudWindow = 0;
 static uint64_t gRCDuoHudExitWindow = 0;
 static uint64_t gRCDuoHudMenuWindow = 0;
 static uint64_t gRCDuoHudIconWindow = 0;
+static uint64_t gRCDuoHudConfirmWindow = 0;
 static uint64_t gRCDuoHudLoggedWindow = 0;
 static double gRCDuoHudScreenWidth = 390.0;
 static double gRCDuoHudScreenHeight = 844.0;
+static double gRCDuoHudIconX = 0.0;
+static double gRCDuoHudIconY = 0.0;
+static double gRCDuoHudMenuX = 0.0;
+static double gRCDuoHudMenuY = 0.0;
+static double gRCDuoHudMenuW = 0.0;
+static double gRCDuoHudMenuH = 0.0;
 static NSString *gRCDuoHudBaseURL;
 static uint64_t gRCDuoHudKeyFrame = 0;
 static uint64_t gRCDuoHudKeyBounds = 0;
@@ -3337,6 +3344,7 @@ typedef struct {
     uint64_t offExitTag;
     uint64_t offMenuTag;
     uint64_t offIconTag;
+    uint64_t offConfirmTag;
     uint64_t offIconTitle;
     uint64_t offPassiveClass;
     uint64_t offExitTitle;
@@ -3874,6 +3882,46 @@ static NSString *RCDuoHudAbsoluteURL(NSString *suffix) {
     return [base stringByAppendingString:suffix];
 }
 
+static void RCDuoHudComputeIconRect(double screenWidth,
+                                    double screenHeight, double *xOut,
+                                    double *yOut) {
+    if (screenWidth <= 100.0) screenWidth = 390.0;
+    if (screenHeight <= 100.0) screenHeight = 844.0;
+    double x = gRCDuoHudIconX, y = gRCDuoHudIconY;
+    if (x <= 0.0 || y <= 0.0 || x + 56.0 > screenWidth ||
+        y + 56.0 > screenHeight) {
+        // Default (v0.6): 56x56 icon at the right edge, vertically centered.
+        x = screenWidth - 66.0;
+        y = (screenHeight - 56.0) / 2.0;
+        if (y < 40.0) y = 40.0;
+    }
+    if (xOut) *xOut = x;
+    if (yOut) *yOut = y;
+}
+
+static void RCDuoHudComputeMenuRect(double screenWidth, double screenHeight,
+                                    double *xOut, double *yOut,
+                                    double *wOut, double *hOut) {
+    if (screenWidth <= 100.0) screenWidth = 390.0;
+    if (screenHeight <= 100.0) screenHeight = 844.0;
+    double width = gRCDuoHudMenuW > 100.0 ? gRCDuoHudMenuW : 370.0;
+    double height = gRCDuoHudMenuH > 100.0 ? gRCDuoHudMenuH : 420.0;
+    if (width > screenWidth - 16.0) width = screenWidth - 16.0;
+    if (height > screenHeight - 24.0) height = screenHeight - 24.0;
+    double x = gRCDuoHudMenuX > 0.0 ? gRCDuoHudMenuX :
+        (screenWidth - width) / 2.0;
+    double y = gRCDuoHudMenuY > 0.0 ? gRCDuoHudMenuY :
+        (screenHeight - height) / 2.0;
+    if (x < 0.0) x = 0.0;
+    if (y < 0.0) y = 0.0;
+    if (x + width > screenWidth) x = screenWidth - width;
+    if (y + height > screenHeight) y = screenHeight - height;
+    if (xOut) *xOut = x;
+    if (yOut) *yOut = y;
+    if (wOut) *wOut = width;
+    if (hOut) *hOut = height;
+}
+
 static BOOL RCDuoHudCreateIconWindow(RCDuoHudSession *session,
                                      krw_log_block_t logger,
                                      NSError **error, double screenWidth,
@@ -3897,11 +3945,8 @@ static BOOL RCDuoHudCreateIconWindow(RCDuoHudSession *session,
             @"overlay icon window creation failed");
         return NO;
     }
-    if (screenWidth <= 100.0) screenWidth = 390.0;
-    if (screenHeight <= 100.0) screenHeight = 844.0;
-    double x = screenWidth - 66.0;
-    double y = 130.0;
-    if (y + 56.0 > screenHeight - 8.0) y = 80.0;
+    double x = 0.0, y = 0.0;
+    RCDuoHudComputeIconRect(screenWidth, screenHeight, &x, &y);
     uint64_t level = 0, identifier = 0, frameValue = 0;
     double frame[4] = {x, y, 56.0, 56.0};
     if (!RCDuoHudMsg(session, logger, error, session->classNumber,
@@ -3998,16 +4043,9 @@ static BOOL RCDuoHudCreateMenuWindow(RCDuoHudSession *session,
             @"overlay menu window creation failed");
         return NO;
     }
-    if (screenWidth <= 100.0) screenWidth = 390.0;
-    if (screenHeight <= 100.0) screenHeight = 844.0;
-    double menuWidth = MIN(370.0, screenWidth - 16.0);
-    double menuHeight = MIN(600.0, screenHeight - 190.0);
-    if (menuHeight < 320.0) menuHeight = MAX(260.0, screenHeight - 170.0);
-    double x = (screenWidth - menuWidth) / 2.0;
-    double y = 170.0;
-    if (y + menuHeight > screenHeight - 8.0) {
-        y = MAX(70.0, screenHeight - menuHeight - 8.0);
-    }
+    double x = 0.0, y = 0.0, menuWidth = 0.0, menuHeight = 0.0;
+    RCDuoHudComputeMenuRect(screenWidth, screenHeight, &x, &y, &menuWidth,
+                            &menuHeight);
     uint64_t level = 0, identifier = 0, frameValue = 0;
     double frame[4] = {x, y, menuWidth, menuHeight};
     if (!RCDuoHudMsg(session, logger, error, session->classNumber,
@@ -4479,6 +4517,79 @@ static BOOL RCDuoHudRenderLines(RCDuoHudSession *session,
     return YES;
 }
 
+static BOOL RCDuoHudCreateConfirmWindow(RCDuoHudSession *session,
+                                        krw_log_block_t logger,
+                                        NSError **error, double screenWidth,
+                                        double screenHeight,
+                                        uint64_t *windowOut) {
+    uint64_t app = 0, windows = 0, host = 0, scene = 0, confirmWindow = 0;
+    if (!RCDuoHudMsg(session, logger, error, session->classApp,
+                     "sharedApplication", 0, 0, 0, 0, 0, &app) || !app ||
+        !RCDuoHudMsg(session, logger, error, app, "windows", 0, 0, 0, 0, 0,
+                     &windows) || !windows ||
+        !RCDuoHudMsg(session, logger, error, windows, "firstObject", 0, 0, 0,
+                     0, 0, &host) || !host ||
+        !RCDuoHudMsg(session, logger, error, host, "windowScene", 0, 0, 0, 0,
+                     0, &scene) || !scene ||
+        !RCDuoHudMsg(session, logger, error, session->classWindow, "alloc", 0,
+                     0, 0, 0, 0, &confirmWindow) || !confirmWindow ||
+        !RCDuoHudMsg(session, logger, error, confirmWindow,
+                     "initWithWindowScene:", 1, scene, 0, 0, 0,
+                     &confirmWindow) || !confirmWindow) {
+        if (error && !*error) *error = RCError(166,
+            @"overlay confirm window creation failed");
+        return NO;
+    }
+    if (screenWidth <= 100.0) screenWidth = 390.0;
+    if (screenHeight <= 100.0) screenHeight = 844.0;
+    double width = MIN(300.0, screenWidth - 24.0);
+    double height = MIN(310.0, screenHeight - 60.0);
+    double x = (screenWidth - width) / 2.0;
+    double y = (screenHeight - height) / 2.0;
+    uint64_t level = 0, identifier = 0, frameValue = 0;
+    double frame[4] = {x, y, width, height};
+    if (!RCDuoHudMsg(session, logger, error, session->classNumber,
+                     "numberWithInt:", 1, 1000003, 0, 0, 0, &level) || !level ||
+        !RCDuoHudMsg(session, logger, error, confirmWindow, "setValue:forKey:",
+                     2, level, session->keyWindowLevel, 0, 0, NULL) ||
+        !RCDuoHudMakeValue(session, logger, error, frame, sizeof(frame),
+                           session->offCGRectType, &frameValue) ||
+        !RCDuoHudMsg(session, logger, error, confirmWindow,
+                     "setValue:forKey:", 2, frameValue, session->keyFrame, 0, 0,
+                     NULL) ||
+        !RCDuoHudMsg(session, logger, error, confirmWindow, "setHidden:", 1, 1,
+                     0, 0, 0, NULL)) {
+        if (error && !*error) *error = RCError(166,
+            @"overlay confirm window setup failed");
+        return NO;
+    }
+    uint64_t webView = 0;
+    NSString *webKind = nil;
+    NSString *url = RCDuoHudAbsoluteURL(@"/ui/confirm.html");
+    if (!RCDuoHudCreateWebView(session, logger, error, width, height, url,
+                               confirmWindow, NO, &webView, &webKind)) {
+        RCLog(logger, @"RC DUO HUD confirm WebView creation failed: %@",
+              error && *error ? *error : @"probe failed");
+        return NO;
+    }
+    if (!RCDuoHudMsg(session, logger, error, session->classString,
+                     "stringWithUTF8String:", 1,
+                     session->buffer + session->offConfirmTag, 0, 0, 0,
+                     &identifier) || !identifier ||
+        !RCDuoHudMsg(session, logger, error, confirmWindow,
+                     "setAccessibilityIdentifier:", 1, identifier, 0, 0, 0,
+                     NULL)) {
+        if (error && !*error) *error = RCError(166,
+            @"overlay confirm window tagging failed");
+        return NO;
+    }
+    RCLog(logger,
+        @"RC DUO HUD create confirm window=0x%llx scene=0x%llx frame={%.0f,%.0f,%.0f,%.0f} level=1000003 class=UIWindow webview=%@ ptr=0x%llx url=%@",
+        confirmWindow, scene, x, y, width, height, webKind, webView, url);
+    if (windowOut) *windowOut = confirmWindow;
+    return YES;
+}
+
 static BOOL RCDuoRunHUDApply(
     RCDuoPACSigner *signer, uint64_t targetThread,
     uint64_t targetOriginalOptions, mach_port_t exceptionPort,
@@ -4570,6 +4681,8 @@ static BOOL RCDuoRunHUDApply(
                                &session.offMenuTag) ||
         !RCDuoHudAppendCString(&session, "KRWEngineIcon",
                                &session.offIconTag) ||
+        !RCDuoHudAppendCString(&session, "KRWEngineConfirm",
+                               &session.offConfirmTag) ||
         !RCDuoHudAppendCString(&session, "H5",
                                &session.offIconTitle) ||
         !RCDuoHudAppendCString(&session, "AXUIPassiveWindow",
@@ -4596,8 +4709,9 @@ static BOOL RCDuoRunHUDApply(
     }
 
     BOOL foundHud = NO, foundExit = NO, foundIcon = NO, foundMenu = NO;
+    BOOL foundConfirm = NO;
     uint64_t hudWindow = 0, exitWindow = 0, iconWindow = 0, menuWindow = 0;
-    uint64_t scanned = 0;
+    uint64_t confirmWindow = 0, scanned = 0;
     if (!RCDuoHUDScanWindows(logger, error, &session.call, session.classApp,
                              session.classString, session.offHudTag,
                              &foundHud, &hudWindow, &scanned) ||
@@ -4609,7 +4723,10 @@ static BOOL RCDuoRunHUDApply(
                              &foundIcon, &iconWindow, &scanned) ||
         !RCDuoHUDScanWindows(logger, error, &session.call, session.classApp,
                              session.classString, session.offMenuTag,
-                             &foundMenu, &menuWindow, &scanned)) {
+                             &foundMenu, &menuWindow, &scanned) ||
+        !RCDuoHUDScanWindows(logger, error, &session.call, session.classApp,
+                             session.classString, session.offConfirmTag,
+                             &foundConfirm, &confirmWindow, &scanned)) {
         return NO;
     }
     NSInteger action = gRCDuoHudAction;
@@ -4631,12 +4748,83 @@ static BOOL RCDuoRunHUDApply(
                                       "setHidden:", 1, 1, 0, 0, 0, NULL)) {
             return NO;
         }
+        if (foundConfirm && !RCDuoHudMsg(&session, logger, error, confirmWindow,
+                                         "setHidden:", 1, 1, 0, 0, 0, NULL)) {
+            return NO;
+        }
         RCLog(logger,
-            @"RC DUO HUD action=disable hudHidden=%d exitHidden=%d menuHidden=%d (icon stays visible)",
-            foundHud ? 1 : 0, foundExit ? 1 : 0, foundMenu ? 1 : 0);
+            @"RC DUO HUD action=disable hudHidden=%d exitHidden=%d menuHidden=%d confirmHidden=%d (icon stays visible)",
+            foundHud ? 1 : 0, foundExit ? 1 : 0, foundMenu ? 1 : 0,
+            foundConfirm ? 1 : 0);
         return YES;
     }
     if (action == 4) {
+        if (foundMenu && !RCDuoHudMsg(&session, logger, error, menuWindow,
+                                      "setHidden:", 1, 1, 0, 0, 0, NULL)) {
+            return NO;
+        }
+        if (foundConfirm && !RCDuoHudMsg(&session, logger, error, confirmWindow,
+                                         "setHidden:", 1, 1, 0, 0, 0, NULL)) {
+            return NO;
+        }
+        if (foundIcon && !RCDuoHudMsg(&session, logger, error, iconWindow,
+                                      "setHidden:", 1, 1, 0, 0, 0, NULL)) {
+            return NO;
+        }
+        RCLog(logger,
+            @"RC DUO HUD action=icon-hide iconFound=%d menuFound=%d confirmFound=%d",
+            foundIcon ? 1 : 0, foundMenu ? 1 : 0, foundConfirm ? 1 : 0);
+        return YES;
+    }
+    if (action == 6) {
+        if (!RCDuoHudLoadKeys(&session) &&
+            !RCDuoHudEnsureKeys(&session, logger, error)) return NO;
+        if (!RCDuoHudFetchStandardColors(&session, logger, error)) return NO;
+        if (!foundConfirm || !confirmWindow) {
+            uint64_t created = 0;
+            if (!RCDuoHudCreateConfirmWindow(&session, logger, error,
+                                              screenWidth, screenHeight,
+                                              &created)) return NO;
+            confirmWindow = created;
+            foundConfirm = YES;
+            gRCDuoHudConfirmWindow = created;
+        } else if (confirmWindow != gRCDuoHudConfirmWindow) {
+            gRCDuoHudConfirmWindow = confirmWindow;
+        }
+        if (!RCDuoHudMsg(&session, logger, error, confirmWindow, "setHidden:",
+                         1, 0, 0, 0, 0, NULL)) return NO;
+        RCLog(logger,
+            @"RC DUO HUD action=confirm-show window=0x%llx level=1000003 class=UIWindow items=Respring,ExitOverlay,Cancel",
+            confirmWindow);
+        return YES;
+    }
+    if (action == 7) {
+        if (foundConfirm && !RCDuoHudMsg(&session, logger, error, confirmWindow,
+                                         "setHidden:", 1, 1, 0, 0, 0, NULL)) {
+            return NO;
+        }
+        RCLog(logger, @"RC DUO HUD action=confirm-hide found=%d",
+              foundConfirm ? 1 : 0);
+        return YES;
+    }
+    if (action == 8) {
+        uint64_t app = 0;
+        if (!RCDuoHudMsg(&session, logger, error, session.classApp,
+                         "sharedApplication", 0, 0, 0, 0, 0, &app) || !app ||
+            !RCDuoHudMsg(&session, logger, error, app,
+                         "terminateWithSuccess", 0, 0, 0, 0, 0, NULL)) {
+            if (error && !*error) *error = RCError(166,
+                @"respring (terminateWithSuccess) failed");
+            return NO;
+        }
+        RCLog(logger, @"RC DUO HUD action=respring terminateWithSuccess sent");
+        return YES;
+    }
+    if (action == 9) {
+        if (foundConfirm && !RCDuoHudMsg(&session, logger, error, confirmWindow,
+                                         "setHidden:", 1, 1, 0, 0, 0, NULL)) {
+            return NO;
+        }
         if (foundMenu && !RCDuoHudMsg(&session, logger, error, menuWindow,
                                       "setHidden:", 1, 1, 0, 0, 0, NULL)) {
             return NO;
@@ -4645,9 +4833,18 @@ static BOOL RCDuoRunHUDApply(
                                       "setHidden:", 1, 1, 0, 0, 0, NULL)) {
             return NO;
         }
+        if (foundHud && !RCDuoHudMsg(&session, logger, error, hudWindow,
+                                     "setHidden:", 1, 1, 0, 0, 0, NULL)) {
+            return NO;
+        }
+        if (foundExit && !RCDuoHudMsg(&session, logger, error, exitWindow,
+                                      "setHidden:", 1, 1, 0, 0, 0, NULL)) {
+            return NO;
+        }
         RCLog(logger,
-            @"RC DUO HUD action=icon-hide iconFound=%d menuFound=%d",
-            foundIcon ? 1 : 0, foundMenu ? 1 : 0);
+            @"RC DUO HUD action=overlay-exit hudFound=%d exitFound=%d iconFound=%d menuFound=%d confirmFound=%d",
+            foundHud ? 1 : 0, foundExit ? 1 : 0, foundIcon ? 1 : 0,
+            foundMenu ? 1 : 0, foundConfirm ? 1 : 0);
         return YES;
     }
     if (action == 5) {
@@ -4739,6 +4936,8 @@ static BOOL RCDuoRunHUDApply(
                 return NO;
             }
         }
+        double iconX = 0.0, iconY = 0.0;
+        RCDuoHudComputeIconRect(screenWidth, screenHeight, &iconX, &iconY);
         if (!foundIcon || !iconWindow) {
             uint64_t createdIcon = 0;
             if (RCDuoHudCreateIconWindow(&session, logger, error,
@@ -4748,9 +4947,16 @@ static BOOL RCDuoRunHUDApply(
                 foundIcon = YES;
                 gRCDuoHudIconWindow = createdIcon;
             }
-        } else if (iconWindow != gRCDuoHudIconWindow) {
-            gRCDuoHudIconWindow = iconWindow;
+        } else {
+            if (iconWindow != gRCDuoHudIconWindow) {
+                gRCDuoHudIconWindow = iconWindow;
+            }
+            if (!RCDuoHudApplyFrame(&session, logger, error, iconWindow,
+                                    iconX, iconY, 56.0, 56.0)) return NO;
         }
+        double menuX = 0.0, menuY = 0.0, menuW = 0.0, menuH = 0.0;
+        RCDuoHudComputeMenuRect(screenWidth, screenHeight, &menuX, &menuY,
+                                &menuW, &menuH);
         if (!foundMenu || !menuWindow) {
             uint64_t createdMenu = 0;
             NSString *webKind = nil;
@@ -4766,8 +4972,23 @@ static BOOL RCDuoRunHUDApply(
                     @"RC DUO HUD menu window unavailable: %@ (icon/menu will not open H5GG HTML)",
                     menuError.localizedDescription ?: @"unknown error");
             }
-        } else if (menuWindow != gRCDuoHudMenuWindow) {
-            gRCDuoHudMenuWindow = menuWindow;
+        } else {
+            if (menuWindow != gRCDuoHudMenuWindow) {
+                gRCDuoHudMenuWindow = menuWindow;
+            }
+            if (!RCDuoHudApplyFrame(&session, logger, error, menuWindow,
+                                    menuX, menuY, menuW, menuH)) return NO;
+            uint64_t subviews = 0, subviewCount = 0, firstSubview = 0;
+            if (RCDuoHudMsg(&session, logger, error, menuWindow, "subviews", 0,
+                            0, 0, 0, 0, &subviews) && subviews &&
+                RCDuoHudMsg(&session, logger, error, subviews, "count", 0, 0, 0,
+                            0, 0, &subviewCount) && subviewCount > 0 &&
+                RCDuoHudMsg(&session, logger, error, subviews,
+                            "firstObject", 0, 0, 0, 0, 0, &firstSubview) &&
+                firstSubview) {
+                (void)RCDuoHudApplyFrame(&session, logger, error, firstSubview,
+                                         0.0, 0.0, menuW, menuH);
+            }
         }
         if (foundMenu && !RCDuoHudMsg(&session, logger, error, menuWindow,
                                       "setHidden:", 1, 1, 0, 0, 0, NULL)) {
@@ -4869,12 +5090,21 @@ static BOOL RCDuoRunHUDApply(
 BOOL krw_duo_hud_apply(NSArray<NSDictionary<NSString *, id> *> *primitives,
                        NSInteger action, double screenWidth,
                        double screenHeight, NSString *baseURL,
+                       double iconX, double iconY,
+                       double menuX, double menuY,
+                       double menuWidth, double menuHeight,
                        krw_log_block_t logger, NSError **error) {
     gRCDuoHudPrimitives = [primitives copy];
     gRCDuoHudAction = action;
     gRCDuoHudScreenWidth = screenWidth > 100.0 ? screenWidth : 390.0;
     gRCDuoHudScreenHeight = screenHeight > 100.0 ? screenHeight : 844.0;
     gRCDuoHudBaseURL = [baseURL copy];
+    gRCDuoHudIconX = iconX;
+    gRCDuoHudIconY = iconY;
+    gRCDuoHudMenuX = menuX;
+    gRCDuoHudMenuY = menuY;
+    gRCDuoHudMenuW = menuWidth;
+    gRCDuoHudMenuH = menuHeight;
     return RCRunDuoRemoteCall(RCDuoRemoteOperationHUDApply, nil, NULL, logger,
                               error);
 }

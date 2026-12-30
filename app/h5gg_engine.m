@@ -1592,6 +1592,25 @@ static id KREH5GGDispatchCommand(NSString *cmd, NSArray *args) {
     if ([cmd isEqualToString:@"h5gg.overlay.status"]) {
         return KREHudStatus();
     }
+    if ([cmd isEqualToString:@"h5gg.overlay.showConfirm"]) {
+        NSString *error = nil;
+        BOOL ok = KREHudShowConfirmMenu(&error);
+        if (!ok) {
+            KRELogFormat(@"[overlay-ui] showConfirm failed: %@",
+                         error ?: @"unknown error");
+        }
+        return @(ok);
+    }
+    if ([cmd isEqualToString:@"h5gg.overlay.confirm"]) {
+        NSString *action = KREH5GGStringArg(args, 0);
+        NSString *error = nil;
+        BOOL ok = KREHudConfirmAction(action, &error);
+        if (!ok) {
+            KRELogFormat(@"[overlay-ui] confirm(%@) failed: %@",
+                         action ?: @"", error ?: @"unknown error");
+        }
+        return @(ok);
+    }
     if ([cmd isEqualToString:@"h5gg.overlayLog"]) {
         NSString *message = KREH5GGStringArg(args, 0);
         if (message.length > 1024) {

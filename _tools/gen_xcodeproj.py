@@ -165,7 +165,14 @@ add_file(("fw", "WebKit"), "WebKit.framework",
 add_file(("fw", "AVFoundation"), "AVFoundation.framework",
          "System/Library/Frameworks/AVFoundation.framework",
          "wrapper.framework", "SDKROOT")
-for fw in ("UIKit", "IOKit", "JavaScriptCore", "WebKit", "AVFoundation"):
+add_file(("fw", "CoreImage"), "CoreImage.framework",
+         "System/Library/Frameworks/CoreImage.framework",
+         "wrapper.framework", "SDKROOT")
+add_file(("fw", "UniformTypeIdentifiers"), "UniformTypeIdentifiers.framework",
+         "System/Library/Frameworks/UniformTypeIdentifiers.framework",
+         "wrapper.framework", "SDKROOT")
+for fw in ("UIKit", "IOKit", "JavaScriptCore", "WebKit", "AVFoundation",
+           "CoreImage", "UniformTypeIdentifiers"):
     add_build(("fw", fw), ("fw", fw), frameworks_phase, f"{fw}.framework in Frameworks")
 
 # ---- product ----
@@ -202,7 +209,9 @@ g_frameworks = add_group("Frameworks", None,
                           ("file", file_refs[("fw", "IOKit")][0]),
                           ("file", file_refs[("fw", "JavaScriptCore")][0]),
                           ("file", file_refs[("fw", "WebKit")][0]),
-                          ("file", file_refs[("fw", "AVFoundation")][0])])
+                          ("file", file_refs[("fw", "AVFoundation")][0]),
+                          ("file", file_refs[("fw", "CoreImage")][0]),
+                          ("file", file_refs[("fw", "UniformTypeIdentifiers")][0])])
 g_h5gg = add_group("h5gg-ui", "third_party/H5GG",
                    [("file", file_refs[k][0]) for k in h5gg_children])
 g_products = add_group("Products", None, [("file", product_id)])
@@ -456,7 +465,7 @@ common_target_settings = {
         "$(SRCROOT)/third_party/partial/include",
     ],
     "INFOPLIST_FILE": "app/info.plist",
-    "MARKETING_VERSION": "0.5",
+    "MARKETING_VERSION": "0.6",
     "OTHER_LDFLAGS": ["$(inherited)", "-lcompression", "-lz"],
     "PRODUCT_BUNDLE_IDENTIFIER": "com.shafuneko.krwengine",
     "PRODUCT_NAME": "KRWEngine",

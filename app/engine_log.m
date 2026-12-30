@@ -95,8 +95,51 @@ static NSDateFormatter *KRELogFormatter(void) {
     return formatter;
 }
 
+NSInteger KRELogLevel(void) {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:@"KRWLogLevel"];
+    if (![value isKindOfClass:NSNumber.class]) return 0;
+    NSInteger level = [value integerValue];
+    if (level < 0) level = 0;
+    if (level > 3) level = 3;
+    return level;
+}
+
+void KRELogSetLevel(NSInteger level) {
+    if (level < 0) level = 0;
+    if (level > 3) level = 3;
+    [NSUserDefaults.standardUserDefaults setInteger:level forKey:@"KRWLogLevel"];
+}
+
+BOOL KRELogFileSaveEnabled(void) {
+    id value = [NSUserDefaults.standardUserDefaults
+        objectForKey:@"KRWLogSaveEnabled"];
+    if (![value isKindOfClass:NSNumber.class]) return YES;
+    return [value boolValue];
+}
+
+void KRELogSetFileSaveEnabled(BOOL enabled) {
+    [NSUserDefaults.standardUserDefaults setBool:enabled
+                                          forKey:@"KRWLogSaveEnabled"];
+}
+
+static BOOL KRELogLinePassesLevel(NSString *line, NSInteger level) {
+    if (level <= 0) return YES;
+    NSString *lower = line.lowercaseString;
+    BOOL isError = [lower containsString:@"fail"] ||
+        [lower containsString:@"error"] ||
+        [lower containsString:@"exception"] ||
+        [lower containsString:@"panic"];
+    if (level >= 3) return isError;
+    BOOL isWarning = isError || [lower containsString:@"warn"] ||
+        [lower containsString:@"refused"] ||
+        [lower containsString:@"mismatch"];
+    if (level >= 2) return isWarning;
+    return ![lower containsString:@"[debug]"];
+}
+
 void KRELogWrite(NSString *line) {
     if (line == nil) line = @"";
+    if (!KRELogLinePassesLevel(line, KRELogLevel())) return;
     NSArray<NSString *> *parts = [line componentsSeparatedByString:@"\n"];
     if (parts.count == 0) return;
 
@@ -118,7 +161,7 @@ void KRELogWrite(NSString *line) {
     if (lines.count > kKRELogMaxLines) {
         [lines removeObjectsInRange:NSMakeRange(0, lines.count - kKRELogMaxLines)];
     }
-    NSFileHandle *handle = KRELogHandle();
+    NSFileHandle *handle = KRELogFileSaveEnabled() ? KRELogHandle() : nil;
     NSData *data = [[[entries componentsJoinedByString:@"\n"]
         stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
     if (handle && data) {

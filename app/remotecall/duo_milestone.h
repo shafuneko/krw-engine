@@ -48,8 +48,12 @@ FOUNDATION_EXPORT BOOL krw_duo_overlay_control(
 // pages loaded from baseURL (/ui/icon.html and /ui/index.html).
 // action: 0 = commit HUD frame (primitives {kind:"box"/"text"/"line"}),
 // 1 = enable HUD + EXIT + icon/menu (menu hidden), 2 = hide HUD + EXIT +
-// menu (icon stays), 3 = show icon + ensure menu (menu hidden),
-// 4 = hide icon + menu, 5 = toggle menu visibility. Each call runs one Duo
+// menu (icon stays), 3 = show icon + ensure menu (menu hidden, applies
+// layout), 4 = hide icon + menu, 5 = toggle menu visibility, 6 = show
+// long-press confirm window, 7 = hide confirm window, 8 = respring
+// (terminateWithSuccess), 9 = end overlay (hide HUD/EXIT/icon/menu/confirm).
+// icon/menu X/Y/W/H are screen-pt layout hints (<=0 falls back to defaults:
+// icon right-center 56x56, menu 370x420 centered). Each call runs one Duo
 // RemoteCall session and requires the worker I/O attached (KREHudApply).
 // Drawing uses pooled views/diffing and never writes game process memory.
 FOUNDATION_EXPORT BOOL krw_duo_hud_apply(
@@ -58,6 +62,9 @@ FOUNDATION_EXPORT BOOL krw_duo_hud_apply(
     double screenWidth,
     double screenHeight,
     NSString * _Nullable baseURL,
+    double iconX, double iconY,
+    double menuX, double menuY,
+    double menuWidth, double menuHeight,
     krw_log_block_t _Nullable logger,
     NSError **error);
 

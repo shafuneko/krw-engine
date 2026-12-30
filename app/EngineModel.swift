@@ -4,17 +4,49 @@ import SwiftUI
 import UIKit
 import AVFoundation
 
+enum KRWExploitState: Equatable {
+    case idle
+    case running
+    case ready
+    case failed
+}
+
+struct KRWProcessRow: Identifiable, Equatable {
+    let pid: Int32
+    let name: String
+    var id: Int32 { pid }
+}
+
+struct KRWScriptRow: Identifiable, Equatable {
+    let name: String
+    let size: UInt64
+    let modified: Date
+    var id: String { name }
+}
+
 final class EngineModel: ObservableObject {
-    @Published var ready = false
-    @Published var krwSessionActive = false
+    // Exploit state machine (Idle -> Running -> Ready / Failed)
+    @Published var exploitState: KRWExploitState = .idle
     @Published var busy = false
     @Published var busyLabel = ""
     @Published var phaseText = ""
+    @Published var failureStage = ""
+    @Published var failureText = ""
     @Published var exploitSummary = ""
     @Published var deviceSummary = ""
+
+    // Kernel / process status (shown on the Ready card)
+    @Published var kernelSlide = "-"
+    @Published var kernelBase = "-"
+    @Published var carrier = "-"
     @Published var attachedLabel = "No process attached"
 
-    // Read-only mode is the default. Writes require an explicit opt-in.
+    // Target process auto-attach
+    @Published var autoAttachEnabled = true
+    @Published var processes: [KRWProcessRow] = []
+    @Published var processError = ""
+
+    // Read-only default + write opt-in
     @Published var writeEnabled = false
     @Published var writeStatus = "READ-ONLY (default)"
 
@@ -25,21 +57,33 @@ final class EngineModel: ObservableObject {
     @Published var mcpToken = ""
     @Published var mcpError = ""
 
-    // Native SpringBoard overlay (optional; H5GG hud.* is not wired yet)
-    @Published var overlayEnabled = false
-    @Published var overlayStatus = ""
+    // Background keep-alive (preference defaults ON; audio armed at exploit start)
+    @Published var keepAliveEnabled = true
+    @Published var keepAliveActive = false
+    @Published var keepAliveStatus = "ON (armed; starts with Run Exploit)"
 
-    // Background keep-alive (UIBackgroundModes audio + silent AVAudioPlayer)
-    @Published var keepAliveEnabled = false
-    @Published var keepAliveStatus = "OFF (KRW deinit in background)"
-
-    // SpringBoard overlay: small H5GG launcher icon + floating H5GG HTML menu
+    // SpringBoard overlay icon + H5GG HTML menu
     @Published var floatingIconEnabled = true
-    @Published var floatingIconStatus =
-        "Not started (run exploit or toggle on)"
+    @Published var floatingIconStatus = "Not started (run exploit first)"
+    @Published var overlayIconPosition = "right-center"
+    @Published var overlayMenuSize = "370x420"
+    @Published var overlayMenuPosition = "center"
+
+    // Scripts (Documents/scripts, served to the overlay WebView over HTTP)
+    @Published var scripts: [KRWScriptRow] = []
+    @Published var scriptError = ""
+    @Published var startupScript = ""
+
+    // Log
+    @Published var logSaveEnabled = true
+    @Published var logLevel = 0
+    @Published var logExpanded = true
+    @Published var logLines: [String] = []
 
     @Published var showSettings = false
-    @Published var logLines: [String] = []
+
+    var ready: Bool { exploitState == .ready }
+    var isRunning: Bool { exploitState == .running }
 
     private let workQueue = DispatchQueue(
         label: "com.shafuneko.krwengine.work", qos: .userInitiated)
@@ -47,15 +91,45 @@ final class EngineModel: ObservableObject {
     private var attachObserver: NSObjectProtocol?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var audioPlayer: AVAudioPlayer?
+    private var pendingRestart = false
 
     init() {
+        let defaults = UserDefaults.standard
         deviceSummary = KREDeviceSummary()
         exploitSummary = KREExploitSummary()
+
+        if defaults.object(forKey: "KRWKeepAlive") != nil {
+            keepAliveEnabled = defaults.bool(forKey: "KRWKeepAlive")
+        }
+        if defaults.object(forKey: "KRWFloatingIcon") != nil {
+            floatingIconEnabled = defaults.bool(forKey: "KRWFloatingIcon")
+        }
+        if defaults.object(forKey: "KRWAutoAttach") != nil {
+            autoAttachEnabled = defaults.bool(forKey: "KRWAutoAttach")
+        }
+        overlayIconPosition =
+            defaults.string(forKey: "KRWOverlayIconPosition") ?? "right-center"
+        overlayMenuSize =
+            defaults.string(forKey: "KRWOverlayMenuSize") ?? "370x420"
+        overlayMenuPosition =
+            defaults.string(forKey: "KRWOverlayMenuPosition") ?? "center"
+        startupScript = defaults.string(forKey: "KRWStartupScript") ?? ""
+        if defaults.object(forKey: "KRWLogSaveEnabled") != nil {
+            logSaveEnabled = defaults.bool(forKey: "KRWLogSaveEnabled")
+        }
+        logLevel = defaults.integer(forKey: "KRWLogLevel")
+        KRELogSetLevel(logLevel)
+        KRELogSetFileSaveEnabled(logSaveEnabled)
+        keepAliveStatus = keepAliveEnabled
+            ? "ON (armed; starts with Run Exploit)" : "OFF"
+
         let server = KREMCPServer.shared()
         mcpToken = server.token
         mcpEndpoint = server.endpointURL
         refreshLogs()
         refreshAttach()
+        refreshScripts()
+
         logObserver = NotificationCenter.default.addObserver(
             forName: NSNotification.Name.KRELogDidChange, object: nil,
             queue: .main
@@ -81,6 +155,8 @@ final class EngineModel: ObservableObject {
         audioPlayer = nil
     }
 
+    // MARK: - Status refresh
+
     func refreshLogs() {
         logLines = KRELogRecentLines()
     }
@@ -95,29 +171,70 @@ final class EngineModel: ObservableObject {
         }
     }
 
+    func refreshScripts() {
+        let directory = EngineModel.scriptsDirectory()
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles])) ?? []
+        var rows: [KRWScriptRow] = []
+        for url in urls {
+            let ext = url.pathExtension.lowercased()
+            guard ext == "js" || ext == "html" else { continue }
+            let values = try? url.resourceValues(forKeys: keys)
+            rows.append(KRWScriptRow(
+                name: url.lastPathComponent,
+                size: UInt64(values?.fileSize ?? 0),
+                modified: values?.contentModificationDate ?? Date.distantPast))
+        }
+        scripts = rows.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
     func clearLog() {
         KRELogClear()
         refreshLogs()
     }
 
-    func reloadUI() {
-        KREGetWebViewController()?.loadDefaultPage()
-    }
-
     // MARK: - Exploit lifecycle
 
     func runExploit() {
-        guard !busy else { return }
+        guard !busy, exploitState != .running, exploitState != .ready else {
+            return
+        }
         busy = true
         busyLabel = "exploit"
-        phaseText = "Starting KASLR recovery + exploit…"
+        exploitState = .running
+        failureStage = ""
+        failureText = ""
+        phaseText = "準備中 (KASLR → ANE → carrier)…"
         UIApplication.shared.isIdleTimerDisabled = true
+        if keepAliveEnabled {
+            startAudioKeepAlive()
+        }
         workQueue.async { [weak self] in
+            var currentStage = "前処理"
+            var lastFailure = ""
             let ok = KRERunExploit { line in
                 KRELogWrite(line)
-                if let phase = EngineModel.exploitPhaseText(for: line) {
-                    DispatchQueue.main.async { self?.phaseText = phase }
+                if let stage = EngineModel.stageText(for: line) {
+                    currentStage = stage
+                    DispatchQueue.main.async {
+                        if self?.exploitState == .running {
+                            self?.phaseText = stage
+                        }
+                    }
                 }
+                let lower = line.lowercased()
+                if lower.contains("fail") || lower.contains("error") ||
+                    lower.contains("panic") || lower.contains("refused") {
+                    lastFailure = line
+                }
+            }
+            var attachedResult: String? = nil
+            if ok {
+                attachedResult = EngineModel.performAutoAttachIfEnabled()
             }
             let summary = KREExploitSummary()
             let device = KREDeviceSummary()
@@ -125,40 +242,60 @@ final class EngineModel: ObservableObject {
                 guard let self else { return }
                 self.busy = false
                 self.busyLabel = ""
-                self.phaseText = ""
-                self.ready = ok
-                self.krwSessionActive = ok
                 self.exploitSummary = summary
                 self.deviceSummary = device
-                self.writeEnabled = false
-                self.writeStatus = "READ-ONLY (default)"
-                self.overlayEnabled = false
                 UIApplication.shared.isIdleTimerDisabled = false
                 if ok {
-                    self.phaseText = "KRW ready"
-                    KREGetWebViewController()?.handleExploitReady()
-                    if self.floatingIconEnabled {
+                    self.exploitState = .ready
+                    self.phaseText = "Ready"
+                    self.failureStage = ""
+                    self.failureText = ""
+                    self.kernelSlide = KREKernelSlideText()
+                    self.kernelBase = KREKernelBaseText()
+                    self.carrier = KRECarrierText()
+                    self.writeEnabled = false
+                    self.writeStatus = "READ-ONLY (default)"
+                    if let attachedResult {
+                        self.attachedLabel = attachedResult
+                    }
+                    if self.floatingIconEnabled && !self.busy {
                         self.setFloatingIcon(true)
                     }
                 } else {
-                    self.phaseText = "Exploit failed – see Settings"
+                    self.exploitState = .failed
+                    self.phaseText = ""
+                    self.failureStage = currentStage
+                    self.failureText = lastFailure.isEmpty
+                        ? "Exploit failed. See log for details."
+                        : lastFailure
+                    self.stopAudioKeepAlive()
                 }
                 self.refreshAttach()
             }
         }
     }
 
-    private static func exploitPhaseText(for line: String) -> String? {
+    private static func stageText(for line: String) -> String? {
         let lower = line.lowercased()
-        if lower.contains("kaslr") { return line }
-        if lower.contains("krw ready") {
-            return "Kernel R/W active — resolving live layout…"
+        if lower.contains("kaslr") {
+            return "KASLR slide 復旧中… (1/3)"
+        }
+        if lower.contains("ane") || lower.contains("grabkernel") ||
+            lower.contains("kernelcache") {
+            return "ANE exploit / kernelcache 実行中… (2/3)"
+        }
+        if lower.contains("carrier") || lower.contains("socket") {
+            return "carrier 確立中… (3/3)"
         }
         if lower.contains("layout resolved") {
-            return "Layout resolved — running process-memory self-test…"
+            return "layout 解決済み — pm セルフテスト中…"
         }
-        if lower.contains("pm self-test") { return line }
-        if lower.contains("exploit flow complete") { return "Done" }
+        if lower.contains("pm self-test") {
+            return "process memory セルフテスト中…"
+        }
+        if lower.contains("exploit flow complete") {
+            return "完了処理中…"
+        }
         return nil
     }
 
@@ -167,7 +304,14 @@ final class EngineModel: ObservableObject {
         busy = true
         busyLabel = "stop"
         UIApplication.shared.isIdleTimerDisabled = true
+        if exploitState == .ready {
+            phaseText = "クリーンアップ中…"
+        }
         workQueue.async { [weak self] in
+            if KREExploitReady() {
+                var iconError: NSString? = nil
+                _ = KREHudShowLauncherIcon(false, &iconError)
+            }
             let ok = KREStopExploit { line in
                 KRELogWrite(line)
             }
@@ -177,17 +321,160 @@ final class EngineModel: ObservableObject {
                 guard let self else { return }
                 self.busy = false
                 self.busyLabel = ""
-                self.ready = stillActive
-                self.krwSessionActive = stillActive
-                self.exploitSummary = summary
-                self.writeEnabled = false
-                self.writeStatus = "READ-ONLY (default)"
-                self.overlayEnabled = false
-                self.phaseText = ok ? "" : "Cleanup failed – see Log"
+                self.phaseText = ""
                 UIApplication.shared.isIdleTimerDisabled = false
+                self.exploitSummary = summary
+                if stillActive {
+                    self.exploitState = .ready
+                } else {
+                    self.exploitState = .idle
+                    self.kernelSlide = "-"
+                    self.kernelBase = "-"
+                    self.carrier = "-"
+                    self.writeEnabled = false
+                    self.writeStatus = "READ-ONLY (default)"
+                    self.floatingIconStatus = "Not started (run exploit first)"
+                    self.mcpRunning = KREMCPServer.shared().isRunning
+                    self.stopAudioKeepAlive()
+                }
+                if !ok && !stillActive {
+                    self.failureStage = "クリーンアップ"
+                    self.failureText = "Stop / cleanup reported errors. See log."
+                    self.exploitState = .failed
+                }
+                self.refreshAttach()
+                if self.pendingRestart {
+                    self.pendingRestart = false
+                    self.runExploit()
+                }
             }
         }
     }
+
+    func restartExploit() {
+        guard !busy else { return }
+        if exploitState == .ready {
+            pendingRestart = true
+            stopExploit()
+        } else {
+            runExploit()
+        }
+    }
+
+    // MARK: - Target process attach
+
+    private static func performAutoAttachIfEnabled() -> String? {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "KRWAutoAttach") != nil,
+           !defaults.bool(forKey: "KRWAutoAttach") {
+            return nil
+        }
+        var error: NSString? = nil
+        guard let list = KREListProcesses(&error) else {
+            KRELogWrite("[auto-attach] process list failed: \(error.map { $0 as String } ?? "unknown")")
+            return nil
+        }
+        let myPid = getpid()
+        var rows: [(Int32, String)] = []
+        for item in list {
+            guard let pid = (item["pid"] as? NSNumber)?.int32Value,
+                  let name = item["name"] as? String,
+                  pid > 0, pid != myPid, !name.isEmpty else { continue }
+            rows.append((pid, name))
+        }
+        let lastPid = Int32(defaults.integer(forKey: "KRWLastAttachPid"))
+        let lastName = defaults.string(forKey: "KRWLastAttachName") ?? ""
+        var chosen: (Int32, String)? = rows.first { $0.0 == lastPid }
+        if chosen == nil && !lastName.isEmpty {
+            chosen = rows.first { $0.1 == lastName }
+        }
+        if chosen == nil {
+            let hints = ["knives", "荒野", "game", "genshin", "原神", "pubg",
+                         "roblox", "minecraft", "peace", "王者", "fate",
+                         "nikke", "umamusume", "ブルアカ", "arknights", "アークナイツ"]
+            chosen = rows.first { row in
+                let lower = row.1.lowercased()
+                return hints.contains { lower.contains($0) }
+            }
+        }
+        if chosen == nil {
+            let blocked: Set<String> = [
+                "kernel_task", "launchd", "SpringBoard", "backboardd",
+                "runningboardd", "logd", "distnoted", "syslogd", "powerd",
+                "lockdownd", "notificationd", "configd", "mediaserverd",
+                "assertiond", "lsd", "tbmd", "fseventsd", "useractivityd",
+                "biometrickitd", "bluetoothd", "wifid", "thermalmonitord",
+                "apsd", "sharingd", "rapportd", "nsurlsessiond", "nsurlstoraged",
+                "keybagd", "mobileassetd", "appstored", "installd", "pasteboardd",
+                "imagent", "CommCenter", "symptomsd", "nehelper", "networkd",
+                "nesessionmanager", "securityd", "trustd", "analyticsd",
+                "coreservicesd", "watchdogd", "filecoordinationd", "metadata_d",
+                "mDNSResponder", "locationd", "siriactionsd", "KRWEngine",
+            ]
+            let candidates = rows.filter { row in
+                !blocked.contains(row.1) && !row.1.hasPrefix(".") &&
+                    !row.1.lowercased().hasSuffix("d") && row.0 > 100
+            }
+            chosen = candidates.max { $0.0 < $1.0 }
+        }
+        guard let target = chosen else {
+            KRELogWrite("[auto-attach] no candidate process found; select manually in Settings")
+            return nil
+        }
+        KRESetAttachedProcess(target.0, target.1)
+        defaults.set(Int(target.0), forKey: "KRWLastAttachPid")
+        defaults.set(target.1, forKey: "KRWLastAttachName")
+        KRELogWrite("[auto-attach] attached \(target.1) (pid \(target.0))")
+        return "\(target.1) (pid \(target.0))"
+    }
+
+    func loadProcesses() {
+        guard ready else {
+            processes = []
+            processError = "Run exploit first"
+            return
+        }
+        processError = ""
+        workQueue.async { [weak self] in
+            var error: NSString? = nil
+            let list = KREListProcesses(&error)
+            var rows: [KRWProcessRow] = []
+            if let list {
+                for item in list {
+                    if let pid = (item["pid"] as? NSNumber)?.int32Value,
+                       let name = item["name"] as? String, pid > 0 {
+                        rows.append(KRWProcessRow(pid: pid, name: name))
+                    }
+                }
+            }
+            rows.sort { $0.pid < $1.pid }
+            let message = error.map { $0 as String }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.processes = rows
+                if list == nil {
+                    self.processError = message ?? "process list failed"
+                }
+            }
+        }
+    }
+
+    func selectProcess(_ row: KRWProcessRow) {
+        KRESetAttachedProcess(row.pid, row.name)
+        let defaults = UserDefaults.standard
+        defaults.set(Int(row.pid), forKey: "KRWLastAttachPid")
+        defaults.set(row.name, forKey: "KRWLastAttachName")
+        processError = ""
+        refreshAttach()
+        KRELogWrite("[attach] user selected \(row.name) (pid \(row.pid))")
+    }
+
+    func setAutoAttach(_ enabled: Bool) {
+        autoAttachEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "KRWAutoAttach")
+    }
+
+    // MARK: - Write gate
 
     func setWriteAccess(_ enabled: Bool) {
         guard !busy else { return }
@@ -218,7 +505,7 @@ final class EngineModel: ObservableObject {
                 self.busyLabel = ""
                 self.writeEnabled = ok
                 self.writeStatus = ok
-                    ? "WRITE ACCESS ENABLED (opt-in)"
+                    ? "WRITE ACCESS ENABLED (opt-in, readback test PASS)"
                     : "Write self-test failed: \(message)"
                 KRELogWrite(ok
                     ? "[policy] write access enabled (opt-in); write self-test PASS"
@@ -265,87 +552,70 @@ final class EngineModel: ObservableObject {
         }
     }
 
-    // MARK: - SpringBoard overlay (native AXUIPassiveWindow, optional)
+    // MARK: - Background keep-alive
 
-    func setOverlayEnabled(_ enabled: Bool) {
-        guard !busy else { return }
-        guard ready else {
-            overlayStatus = "Run the exploit first."
-            return
-        }
-        if overlayEnabled == enabled { return }
-        busy = true
-        busyLabel = "overlay"
-        overlayStatus = enabled ? "Starting overlay ON…" : "Starting overlay OFF…"
-        workQueue.async { [weak self] in
-            var error: NSString? = nil
-            let ok = KRESetOverlayEnabled(enabled, { stage in
-                DispatchQueue.main.async {
-                    self?.overlayStatus = "RemoteCall stage \(stage)"
-                }
-            }, { line in
-                KRELogWrite(line)
-            }, &error)
-            let message = error.map { $0 as String } ?? ""
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.busy = false
-                self.busyLabel = ""
-                if ok {
-                    self.overlayEnabled = enabled
-                    self.overlayStatus = enabled ? "ON" : "OFF"
-                } else {
-                    self.overlayStatus = message.isEmpty ? "Overlay failed" : message
-                }
+    func setKeepAlivePreference(_ enabled: Bool) {
+        keepAliveEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "KRWKeepAlive")
+        if enabled {
+            if ready || exploitState == .running {
+                startAudioKeepAlive()
+            } else {
+                keepAliveStatus = "ON (armed; starts with Run Exploit)"
             }
+        } else {
+            stopAudioKeepAlive()
+            keepAliveStatus = "OFF"
+            KRELogWrite("[keepalive] disabled by setting")
         }
     }
 
-    // MARK: - Background keep-alive
-
-    func setKeepAlive(_ enabled: Bool) {
-        if enabled {
-            do {
-                let session = AVAudioSession.sharedInstance()
-                try session.setCategory(
-                    .playback, mode: .default, options: [.mixWithOthers])
-                try session.setActive(true)
-                let data = EngineModel.silentWAVData(
-                    sampleRate: 44_100, seconds: 1)
-                let player = try AVAudioPlayer(data: data)
-                player.numberOfLoops = -1
-                player.volume = 0.0
-                player.prepareToPlay()
-                if !player.play() {
-                    throw NSError(domain: "KRWEngine", code: 1, userInfo: [
-                        NSLocalizedDescriptionKey: "AVAudioPlayer.play() failed",
-                    ])
-                }
-                audioPlayer = player
-                keepAliveEnabled = true
-                keepAliveStatus =
-                    "ON: KRW, JS loops and HUD stay alive in background"
-                let sessionState = AVAudioSession.sharedInstance()
-                KRELogWrite(
-                    "[keepalive] enabled: audio background mode, category=\(sessionState.category.rawValue) options=mixWithOthers sampleRate=\(sessionState.sampleRate) otherAudio=\(sessionState.isOtherAudioPlaying ? 1 : 0) playerPlaying=\(player.isPlaying ? 1 : 0)")
-            } catch {
-                audioPlayer?.stop()
-                audioPlayer = nil
-                keepAliveEnabled = false
-                keepAliveStatus =
-                    "Enable failed: \(error.localizedDescription)"
-                KRELogWrite(
-                    "[keepalive] enable failed: \(error.localizedDescription)")
+    private func startAudioKeepAlive() {
+        if keepAliveActive, let player = audioPlayer, player.isPlaying {
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(
+                .playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            let data = EngineModel.silentWAVData(sampleRate: 44_100, seconds: 1)
+            let player = try AVAudioPlayer(data: data)
+            player.numberOfLoops = -1
+            player.volume = 0.0
+            player.prepareToPlay()
+            if !player.play() {
+                throw NSError(domain: "KRWEngine", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "AVAudioPlayer.play() failed",
+                ])
             }
-        } else {
+            audioPlayer = player
+            keepAliveActive = true
+            keepAliveStatus = "ON (background audio active)"
+            let sessionState = AVAudioSession.sharedInstance()
+            KRELogWrite(
+                "[keepalive] enabled: audio background mode, category=\(sessionState.category.rawValue) options=mixWithOthers sampleRate=\(sessionState.sampleRate) otherAudio=\(sessionState.isOtherAudioPlaying ? 1 : 0) playerPlaying=\(player.isPlaying ? 1 : 0)")
+        } catch {
             audioPlayer?.stop()
             audioPlayer = nil
-            try? AVAudioSession.sharedInstance().setActive(
-                false, options: [.notifyOthersOnDeactivation])
-            keepAliveEnabled = false
-            keepAliveStatus = "OFF (KRW deinit in background)"
-            KRELogWrite("[keepalive] disabled")
+            keepAliveActive = false
+            keepAliveStatus = "Audio keep-alive failed: \(error.localizedDescription)"
+            KRELogWrite("[keepalive] enable failed: \(error.localizedDescription)")
         }
+    }
+
+    private func stopAudioKeepAlive() {
+        audioPlayer?.stop()
+        audioPlayer = nil
+        try? AVAudioSession.sharedInstance().setActive(
+            false, options: [.notifyOthersOnDeactivation])
+        keepAliveActive = false
+        if keepAliveEnabled {
+            keepAliveStatus = "ON (armed; starts with Run Exploit)"
+        } else {
+            keepAliveStatus = "OFF"
+        }
+        KRELogWrite("[keepalive] audio stopped (preference=\(keepAliveEnabled ? "ON" : "OFF"))")
     }
 
     private static func silentWAVData(sampleRate: UInt32, seconds: UInt32)
@@ -373,7 +643,7 @@ final class EngineModel: ObservableObject {
         appendString("WAVE")
         appendString("fmt ")
         appendLE32(16)
-        appendLE16(1)                 // PCM
+        appendLE16(1)
         appendLE16(channels)
         appendLE32(sampleRate)
         appendLE32(byteRate)
@@ -385,19 +655,22 @@ final class EngineModel: ObservableObject {
         return data
     }
 
-    // MARK: - SpringBoard overlay icon / floating H5GG menu
+    // MARK: - Overlay icon + H5GG menu
 
     func setFloatingIcon(_ enabled: Bool) {
         guard !busy else { return }
         if enabled && !ready {
-            floatingIconStatus = "Run the exploit first"
+            floatingIconStatus = "Run exploit first"
+            floatingIconEnabled = false
+            UserDefaults.standard.set(false, forKey: "KRWFloatingIcon")
             return
         }
         busy = true
-        busyLabel = enabled ? "overlay-icon" : "overlay-icon-off"
+        busyLabel = enabled ? "overlay" : "overlay-off"
         floatingIconStatus = enabled
             ? "Starting SpringBoard icon + H5GG menu WebView…"
-            : "Hiding SpringBoard icon + menu…"
+            : "Hiding overlay icon + menu…"
+        UserDefaults.standard.set(enabled, forKey: "KRWFloatingIcon")
         workQueue.async { [weak self] in
             var error: NSString? = nil
             let ok = KREHudShowLauncherIcon(enabled, &error)
@@ -409,7 +682,7 @@ final class EngineModel: ObservableObject {
                 if ok {
                     self.floatingIconEnabled = enabled
                     self.floatingIconStatus = enabled
-                        ? "ON: tap the H5 icon to open/close the H5GG HTML menu"
+                        ? "ON (tap = H5GG menu, long-press 0.8s = Respring / End overlay / Cancel)"
                         : "OFF"
                     if enabled {
                         let server = KREMCPServer.shared()
@@ -419,11 +692,105 @@ final class EngineModel: ObservableObject {
                     }
                 } else {
                     self.floatingIconStatus =
-                        "Overlay icon \(enabled ? "start" : "hide") failed: \(message)"
+                        "Overlay \(enabled ? "start" : "hide") failed: \(message)"
                 }
                 self.refreshLogs()
             }
         }
+    }
+
+    func restartOverlay() {
+        guard ready, !busy else { return }
+        setFloatingIcon(true)
+    }
+
+    func setOverlayIconPosition(_ value: String) {
+        overlayIconPosition = value
+        UserDefaults.standard.set(value, forKey: "KRWOverlayIconPosition")
+        if ready && floatingIconEnabled && !busy { setFloatingIcon(true) }
+    }
+
+    func setOverlayMenuSize(_ value: String) {
+        overlayMenuSize = value
+        UserDefaults.standard.set(value, forKey: "KRWOverlayMenuSize")
+        if ready && floatingIconEnabled && !busy { setFloatingIcon(true) }
+    }
+
+    func setOverlayMenuPosition(_ value: String) {
+        overlayMenuPosition = value
+        UserDefaults.standard.set(value, forKey: "KRWOverlayMenuPosition")
+        if ready && floatingIconEnabled && !busy { setFloatingIcon(true) }
+    }
+
+    // MARK: - Scripts
+
+    static func scriptsDirectory() -> URL {
+        let documents = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+        let directory = documents.appendingPathComponent(
+            "scripts", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    func deleteScript(named name: String) {
+        let url = EngineModel.scriptsDirectory()
+            .appendingPathComponent(name)
+        try? FileManager.default.removeItem(at: url)
+        if startupScript == name {
+            setStartupScript("")
+        }
+        scriptError = ""
+        refreshScripts()
+    }
+
+    func importScript(url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+        }
+        let name = url.lastPathComponent
+        let ext = url.pathExtension.lowercased()
+        guard ext == "js" || ext == "html" else {
+            scriptError = "Only .js or .html files can be imported"
+            return
+        }
+        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/") else {
+            scriptError = "Invalid script name"
+            return
+        }
+        do {
+            let destination = EngineModel.scriptsDirectory()
+                .appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.copyItem(at: url, to: destination)
+            scriptError = ""
+            refreshScripts()
+            KRELogWrite("[scripts] imported \(name)")
+        } catch {
+            scriptError = "Import failed: \(error.localizedDescription)"
+        }
+    }
+
+    func setStartupScript(_ name: String) {
+        startupScript = name
+        UserDefaults.standard.set(name, forKey: "KRWStartupScript")
+        KRELogWrite("[scripts] startup script = \(name.isEmpty ? "(none)" : name)")
+    }
+
+    // MARK: - Log settings
+
+    func setLogSaveEnabled(_ enabled: Bool) {
+        logSaveEnabled = enabled
+        KRELogSetFileSaveEnabled(enabled)
+    }
+
+    func setLogLevel(_ level: Int) {
+        logLevel = level
+        KRELogSetLevel(level)
     }
 
     // MARK: - Lifecycle
@@ -436,7 +803,12 @@ final class EngineModel: ObservableObject {
             refreshAttach()
             exploitSummary = KREExploitSummary()
             deviceSummary = KREDeviceSummary()
-            if keepAliveEnabled, let player = audioPlayer, !player.isPlaying {
+            if ready {
+                kernelSlide = KREKernelSlideText()
+                kernelBase = KREKernelBaseText()
+                carrier = KRECarrierText()
+            }
+            if keepAliveActive, let player = audioPlayer, !player.isPlaying {
                 player.play()
             }
             let server = KREMCPServer.shared()
@@ -445,7 +817,7 @@ final class EngineModel: ObservableObject {
                 mcpEndpoint = server.endpointURL
                 mcpToken = server.token
             }
-            if keepAliveEnabled {
+            if keepAliveActive {
                 KRELogWrite(
                     "[keepalive] foreground: audioPlaying=\(audioPlayer?.isPlaying == true ? 1 : 0) overlayServer=\(server.isRunning ? 1 : 0) port=\(server.port) krw=\(KREExploitReady() ? 1 : 0) hudReady=\(KREHudReady() ? 1 : 0)")
             }
@@ -453,7 +825,7 @@ final class EngineModel: ObservableObject {
     }
 
     private func handleBackground() {
-        if keepAliveEnabled {
+        if keepAliveActive {
             if let player = audioPlayer, !player.isPlaying {
                 player.play()
             }
@@ -463,12 +835,12 @@ final class EngineModel: ObservableObject {
             return
         }
         KRELogWrite(
-            "[background] keep-alive OFF: stopping overlay HTTP server, HUD loops and KRW (SpringBoard overlay windows stay but become inert until re-enabled; enable keep-alive for overlay over game); serverWasRunning=\(KREMCPServer.shared().isRunning ? 1 : 0)")
+            "[background] keep-alive inactive: stopping overlay HTTP server, HUD loops and KRW (SpringBoard overlay windows stay but become inert until re-enabled; enable keep-alive for overlay over game); serverWasRunning=\(KREMCPServer.shared().isRunning ? 1 : 0)")
         if mcpRunning {
             KREMCPServer.shared().stop()
             mcpRunning = false
         }
-        guard krwSessionActive else { return }
+        guard exploitState == .ready else { return }
         guard backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(
             withName: "KRWEngine cleanup"
@@ -485,11 +857,16 @@ final class EngineModel: ObservableObject {
             let summary = KREExploitSummary()
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.ready = stillActive
-                self.krwSessionActive = stillActive
+                if !stillActive {
+                    self.exploitState = .idle
+                    self.kernelSlide = "-"
+                    self.kernelBase = "-"
+                    self.carrier = "-"
+                    self.writeEnabled = false
+                    self.writeStatus = "READ-ONLY (default)"
+                    self.floatingIconStatus = "Not started (run exploit first)"
+                }
                 self.exploitSummary = summary
-                self.writeEnabled = false
-                self.writeStatus = "READ-ONLY (default)"
                 self.endBackgroundTask()
             }
         }

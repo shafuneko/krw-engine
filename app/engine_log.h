@@ -11,6 +11,13 @@ FOUNDATION_EXPORT void KRELogWrite(NSString *line);
 FOUNDATION_EXPORT void KRELogFormat(NSString *format, ...)
     NS_FORMAT_FUNCTION(1, 2);
 
+/// Runtime log settings persisted in NSUserDefaults:
+/// level 0 = all (debug), 1 = info, 2 = warnings+, 3 = errors only.
+FOUNDATION_EXPORT void KRELogSetLevel(NSInteger level);
+FOUNDATION_EXPORT NSInteger KRELogLevel(void);
+FOUNDATION_EXPORT void KRELogSetFileSaveEnabled(BOOL enabled);
+FOUNDATION_EXPORT BOOL KRELogFileSaveEnabled(void);
+
 /// Snapshot of the most recent in-memory log lines (oldest first).
 FOUNDATION_EXPORT NSArray<NSString *> *KRELogRecentLines(void);
 

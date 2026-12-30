@@ -1,6 +1,6 @@
 # KRW Engine
 
-非脱獄 iOS 27 向けの汎用チートエンジン（H5GG ライクなメモリエディタ / モッドエンジン）v0.5。
+非脱獄 iOS 27 向けの汎用チートエンジン（H5GG ライクなメモリエディタ / モッドエンジン）v0.6。
 H5GG の JB 版が dylib インジェクションで行っていることを、[Terminus](https://github.com/Revealer-team/Terminus)
 の kernel R/W で非 JB のまま実現する「H5GG 外部版」。GPL-3.0（上流 Terminus の license / credits を保持）。
 UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide）の HTML5 UI と
@@ -88,13 +88,13 @@ UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide�
 - **SpringBoard 上の 3 種の窓**（すべて RemoteCall、タッチ貫通は HUD のみ）:
   - HUD: `AXUIPassiveWindow`（既存、`KRWEngineHud`、level 1000000、userInteractionEnabled=NO、
     タッチ貫通、commit でプール UIView を差分更新）。
-  - **メニュー窓**: 通常 `UIWindow`（`KRWEngineMenu`、level 1000001、約 370×600pt、
-    画面中央 y≈170、初期 hidden）。中身は SpringBoard 内で生成した `WKWebView`
+  - **メニュー窓**: 通常 `UIWindow`（`KRWEngineMenu`、level 1000001、370×420pt 中央（v0.6 既定）、
+    初期 hidden）。中身は SpringBoard 内で生成した `WKWebView`
     （無ければ `WebKit.framework` を dlopen、それでも失敗時は `UIWebView` フォールバック）で
     `http://127.0.0.1:<port>/ui/index.html` を表示。H5GG `Index.html` + jQuery を配信し、
     overlay 用 `h5gg` shim を注入。
-  - **アイコン窓**: 通常 `UIWindow`（`KRWEngineIcon`、level 1000002、56×56pt、右端 x=画面幅-66,
-    y=130、初期表示 ON）。中身は別 `WKWebView`/`UIWebView` で `/ui/icon.html`（丸角 H5 ボタン）。
+  - **アイコン窓**: 通常 `UIWindow`（`KRWEngineIcon`、level 1000002、56×56pt、右端中央（v0.6 既定）、
+    初期表示 ON）。中身は別 `WKWebView`/`UIWebView` で `/ui/icon.html`（丸角 H5 ボタン）。
     タップすると sync XHR で `POST /h5gg {"cmd":"h5gg.overlay.toggleMenu"}` →
     アプリが RemoteCall でメニュー窓の `setHidden:` を反転（**アイコンのタップで respring しない**。
     EXIT は従来どおり左上 `KRWEngineHudExit` 80×80、`terminateWithSuccess`）。
@@ -160,6 +160,57 @@ UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide�
   `webView.pageZoom=0.88`、scrollView の bounce/インセット調整を実施。カスタム
   `load_html`/`load_url` ページは pageZoom=1.0 の全画面表示に戻す。in-app WKWebView は設定/ログ
   およびフォールバック用で、メインのメニューはオーバーレイ側。
+
+
+## v0.6 での変更（オーナー確定 UI 仕様）
+
+v0.5 の SpringBoard オーバーレイ（アイコン + HTML モッドメニュー）を維持したうえで、
+アプリ UI を簡素化し、アイコンの長押し確認メニュー・レイアウト設定・自動アタッチ等を追加。
+
+- **アプリ内メイン画面（起動時）**:
+  - 中央に大きめの **Run Exploit** ボタン 1 つ。状態は Idle / Running（KASLR → ANE → carrier の
+    段階表示）/ Ready / Failed（段階 + エラー全文をコピー可）を明示。
+  - Ready 後は kernel slide / kernel base / carrier / 対象プロセス（auto-attach 結果）/
+    keep-alive ON/OFF / overlay ON/OFF / MCP URL を表示し、
+    「Overlay 再起動（アイコン再表示）」「Stop / クリーンアップ」ボタンとヒント
+    「ホームに戻ると画面上にアイコンが出ます」を表示。
+  - 下部に折りたたみ可能なログ（直近 100 行、コピー / ShareLink / Clear、`Documents/krw-engine.log`）。
+  - Exploit 開始時に keep-alive をデフォルト ON で自動起動（Settings で OFF 可）。
+  - in-app の H5GG HTML はメイン画面から外し、MCP `eval_js` / `load_html` 互換のための
+    1×1 非表示 WKWebView と、Settings → Debug の「In-app H5GG Web UI (debug fallback)」に移動。
+- **設定画面（エンジン設定のみ、チート個別設定は H5GG HTML メニュー側）**:
+  - Target process: auto-attach（既定 ON、前回選択を `KRWLastAttachPid/Name` で記憶、ゲーム名ヒント →
+    非デーモン高 PID の順で自動選択）＋手動選択（`ProcessPickerView`、検索・更新・チェック表示）。
+  - Memory: READ-ONLY 既定表示 + 「Allow memory writes (opt-in)」トグル（書込み時 readback セルフテスト）。
+  - Background keep-alive（既定 ON、無音 AVAudioSession playback + mixWithOthers）。
+  - Overlay: アイコン表示 ON/OFF、アイコン初期位置（右端中央 既定 / 左端中央 / 右上 / 左上）、
+    メニュー初期サイズ（370×420 既定 / 370×600 / 340×460）、メニュー初期位置（中央 既定 / 上寄せ /
+    下寄せ / 左上 / 右上）、「Overlay 再起動（アイコン再表示）」。変更は既存アイコン/メニュー窓の
+    frame にも即時反映。
+  - MCP サーバ: ON/OFF、ポート、トークン/URL 表示・コピー、URL の **QR コード**（CoreImage
+    CIQRCodeGenerator）。
+  - Scripts: `Documents/scripts` の一覧・削除、`.js`/`.html` の **インポート**（fileImporter）、
+    **起動時スクリプト**選択（`KRWStartupScript`。overlay の `/ui/index.html` 読み込み時に
+    `<script src="/ui/script?name=...">` を注入）。
+  - Log: ファイル保存 ON/OFF（`KRWLogSaveEnabled`）、ログレベル（All/Info/Warnings+/Errors only、
+    `KRWLogLevel`、`engine_log.m` でキーワードフィルタ + ファイル書込み制御）、コピー/クリア。
+  - Danger zone: Stop / クリーンアップ、再 Exploit（停止 → 実行）。
+- **オーバーレイ（Run Exploit 成功後）**:
+  - HUD `AXUIPassiveWindow` は最初はアイコンのみ表示、メニューは隠し。
+  - アイコン 56×56 を **右端中央** に初期表示（設定で変更可）。タップでメニュー開閉。
+  - **長押し（0.8 秒）** でリング進捗フィードバック → 確認ダイアログ窓（`KRWEngineConfirm`、
+    UIWindow level 1000003、WebView で `/ui/confirm.html`）を表示:
+    - 「Respring」… RemoteCall で `[UIApplication sharedApplication] terminateWithSuccess`
+    - 「オーバーレイ終了」… HUD / EXIT / アイコン / メニュー / 確認窓をすべて hide（KRW はアプリの
+      Stop まで維持）
+    - 「キャンセル」… 確認窓のみ hide
+    - 長押し中に指を離す/12pt 以上動かすとキャンセル（tap 扱いにならない）。即 respring しない。
+  - メニュー窓は 370×420 中央（既定）。`setWindowVisible` 等 H5GG UI API 互換は維持。
+  - アプリを閉じてもアイコン/メニューは残る。解除は長押しメニューから。
+  - RemoteCall action を拡張: 6=confirm 表示、7=confirm hide、8=respring、9=overlay exit。
+- **ログ**: confirm / respring / overlay-exit / icon layout の各操作と、`[auto-attach]`、
+  `[keepalive]`、`[hud] menu opened/closed`、`RC DUO HUD action=confirm-show/respring/overlay-exit`
+  を記録。
 
 ## 安全方針（必ず守る制約）
 
@@ -516,6 +567,16 @@ copyout サイズ（104 words = 0x1a0 bytes）と異なる。そのため `sourc
   （AXUIPassiveWindow の scene/frame/windowLevel、SpringBoard windowScene の選択、keep-alive OFF
   で背景移行した場合の静的表示と inert 化）。in-app の H5GG パネル表示（392×660、pageZoom 0.88）
   の見え方も確認。
+- v0.6 UI: 新メイン画面の各状態（Idle/Running/Ready/Failed）表示と段階/エラーコピー、
+  keep-alive 自動 ON、auto-attach の実機選択結果（ゲームがヒューリスティックで当たるか、手動選択・
+  記憶）、メモリ書込みトグル/セルフテスト、MCP QR 表示、スクリプトのインポート/削除/起動時注入、
+  ログ保存 OFF/ログレベルフィルタ、Overlay 設定（アイコン位置・メニューサイズ/位置）の即時反映、
+  「Overlay 再起動」ボタン、再 Exploit（停止→実行）。
+- v0.6 オーバーレイ操作: アイコン右端中央表示、タップでメニュー開閉、0.8 秒長押しのリング表示と
+  confirm 窓（`KRWEngineConfirm` 300×310 中央、level 1000003）表示、指離し/移動キャンセル、
+  「Respring」で respring、「オーバーレイ終了」で全窓 hide、「キャンセル」で confirm のみ hide、
+  長押し中に誤って respring しないこと、confirm 窓 WebView のタッチ操作、アプリ終了後も
+  アイコン/メニューが残ること。
 - スクリプト実行・`Documents/scripts` 永続化・設定シートの各トグル・バックグラウンド遷移時の
   クリーンアップと MCP 停止。
 

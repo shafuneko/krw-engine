@@ -26,6 +26,9 @@ FOUNDATION_EXPORT BOOL KREStopExploit(KRELogBlock log);
 
 FOUNDATION_EXPORT BOOL KREExploitReady(void);
 FOUNDATION_EXPORT NSString *KREExploitSummary(void);
+FOUNDATION_EXPORT NSString *KREKernelSlideText(void);
+FOUNDATION_EXPORT NSString *KREKernelBaseText(void);
+FOUNDATION_EXPORT NSString *KRECarrierText(void);
 
 /// Kernel R/W process enumeration (allproc list, PID hash fallback).
 FOUNDATION_EXPORT NSArray<NSDictionary<NSString *, id> *> * _Nullable
@@ -56,13 +59,18 @@ FOUNDATION_EXPORT BOOL KRESetOverlayEnabled(
 /// Low-level HUD overlay action used by hud_engine.m:
 /// action 0 = commit frame, 1 = create/show HUD + EXIT + overlay icon/menu
 /// (menu initially hidden), 2 = hide HUD + EXIT + menu (icon stays),
-/// 3 = show icon + ensure menu (icon only path), 4 = hide icon + menu,
-/// 5 = toggle menu visibility.
+/// 3 = show icon + ensure menu (icon only path, applies layout), 4 = hide
+/// icon + menu, 5 = toggle menu visibility, 6 = show long-press confirm
+/// window, 7 = hide confirm window, 8 = respring (terminateWithSuccess),
+/// 9 = end overlay (hide HUD/EXIT/icon/menu/confirm).
 /// Runs a single Duo RemoteCall session (worker I/O attached) for the action.
 FOUNDATION_EXPORT BOOL KREHudApply(
     NSArray<NSDictionary<NSString *, id> *> * _Nullable primitives,
     NSInteger action, double screenWidth, double screenHeight,
-    NSString * _Nullable baseURL, NSString * _Nullable * _Nullable error);
+    NSString * _Nullable baseURL,
+    double iconX, double iconY, double menuX, double menuY,
+    double menuWidth, double menuHeight,
+    NSString * _Nullable * _Nullable error);
 
 /// Formats bytes as a classic hex dump.
 FOUNDATION_EXPORT NSString *KREHexDump(NSData *data, uint64_t baseAddress);

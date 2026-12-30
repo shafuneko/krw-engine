@@ -28,7 +28,7 @@ static NSObject *KREBridgeLock(void) {
 }
 
 NSString *KREEngineVersion(void) {
-    return @"0.5.0";
+    return @"0.6.0";
 }
 
 void KRESetAttachedProcess(pid_t pid, NSString *name) {
@@ -60,6 +60,24 @@ static void KRESetExploitSummary(NSString *summary) {
     @synchronized(KREBridgeLock()) {
         gKREExploitSummary = [summary copy] ?: @"";
     }
+}
+
+NSString *KREKernelSlideText(void) {
+    KRWInfo info = krw_info();
+    return info.kernelSlide ? [NSString stringWithFormat:@"0x%llx",
+        info.kernelSlide] : @"-";
+}
+
+NSString *KREKernelBaseText(void) {
+    KRWInfo info = krw_info();
+    return info.kernelBase ? [NSString stringWithFormat:@"0x%llx",
+        info.kernelBase] : @"-";
+}
+
+NSString *KRECarrierText(void) {
+    if (!krw_is_ready()) return @"-";
+    if (krw_uses_socket_carrier()) return @"socket";
+    return @"kernel R/W";
 }
 
 NSString *KREExploitSummary(void) {
@@ -372,7 +390,10 @@ BOOL KRESetOverlayEnabled(BOOL enable, void (^progress)(NSInteger),
 
 BOOL KREHudApply(NSArray<NSDictionary<NSString *, id> *> *primitives,
                  NSInteger action, double screenWidth, double screenHeight,
-                 NSString *baseURL, NSString **error) {
+                 NSString *baseURL,
+                 double iconX, double iconY, double menuX, double menuY,
+                 double menuWidth, double menuHeight,
+                 NSString **error) {
     if (error) *error = nil;
     NSRecursiveLock *workerLock = KREDuoWorkerLock();
     [workerLock lock];
@@ -407,7 +428,9 @@ BOOL KREHudApply(NSArray<NSDictionary<NSString *, id> *> *primitives,
             return NO;
         }
         BOOL passed = krw_duo_hud_apply(primitives, action,
-            screenWidth, screenHeight, baseURL, ^(NSString *line) {
+            screenWidth, screenHeight, baseURL,
+            iconX, iconY, menuX, menuY, menuWidth, menuHeight,
+            ^(NSString *line) {
                 if ([line containsString:@"FAIL"] ||
                     [line containsString:@"ERROR"] ||
                     [line containsString:@"HUD "]) {

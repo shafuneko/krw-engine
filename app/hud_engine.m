@@ -68,6 +68,79 @@ static double KREHudClampInterval(double ms, double fallback) {
     return ms;
 }
 
+static void KREHudLayoutForScreen(double screenWidth, double screenHeight,
+                                  double *iconXOut, double *iconYOut,
+                                  double *menuXOut, double *menuYOut,
+                                  double *menuWOut, double *menuHOut) {
+    if (screenWidth <= 100.0) screenWidth = 390.0;
+    if (screenHeight <= 100.0) screenHeight = 844.0;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *iconPosition = [defaults stringForKey:@"KRWOverlayIconPosition"]
+        ?: @"right-center";
+    NSString *menuSize = [defaults stringForKey:@"KRWOverlayMenuSize"]
+        ?: @"370x420";
+    NSString *menuPosition = [defaults stringForKey:@"KRWOverlayMenuPosition"]
+        ?: @"center";
+    double iconX, iconY;
+    if ([iconPosition isEqualToString:@"left-center"]) {
+        iconX = 10.0;
+        iconY = (screenHeight - 56.0) / 2.0;
+    } else if ([iconPosition isEqualToString:@"right-top"]) {
+        iconX = screenWidth - 66.0;
+        iconY = 120.0;
+    } else if ([iconPosition isEqualToString:@"left-top"]) {
+        iconX = 10.0;
+        iconY = 120.0;
+    } else {
+        iconX = screenWidth - 66.0;
+        iconY = (screenHeight - 56.0) / 2.0;
+    }
+    if (iconY < 40.0) iconY = 40.0;
+    if (iconY + 56.0 > screenHeight - 8.0) {
+        iconY = MAX(40.0, screenHeight - 64.0);
+    }
+    double menuWidth = 370.0, menuHeight = 420.0;
+    NSArray<NSString *> *parts = [menuSize componentsSeparatedByString:@"x"];
+    if (parts.count == 2) {
+        double parsedW = [parts[0] doubleValue];
+        double parsedH = [parts[1] doubleValue];
+        if (parsedW >= 260.0 && parsedW <= 600.0 &&
+            parsedH >= 260.0 && parsedH <= 750.0) {
+            menuWidth = parsedW;
+            menuHeight = parsedH;
+        }
+    }
+    if (menuWidth > screenWidth - 16.0) menuWidth = screenWidth - 16.0;
+    if (menuHeight > screenHeight - 24.0) menuHeight = screenHeight - 24.0;
+    double menuX, menuY;
+    if ([menuPosition isEqualToString:@"top"]) {
+        menuX = (screenWidth - menuWidth) / 2.0;
+        menuY = 90.0;
+    } else if ([menuPosition isEqualToString:@"bottom"]) {
+        menuX = (screenWidth - menuWidth) / 2.0;
+        menuY = MAX(20.0, screenHeight - menuHeight - 40.0);
+    } else if ([menuPosition isEqualToString:@"top-left"]) {
+        menuX = 10.0;
+        menuY = 80.0;
+    } else if ([menuPosition isEqualToString:@"top-right"]) {
+        menuX = MAX(10.0, screenWidth - menuWidth - 10.0);
+        menuY = 80.0;
+    } else {
+        menuX = (screenWidth - menuWidth) / 2.0;
+        menuY = (screenHeight - menuHeight) / 2.0;
+    }
+    if (menuX < 0.0) menuX = 0.0;
+    if (menuY < 0.0) menuY = 0.0;
+    if (menuX + menuWidth > screenWidth) menuX = screenWidth - menuWidth;
+    if (menuY + menuHeight > screenHeight) menuY = screenHeight - menuHeight;
+    if (iconXOut) *iconXOut = iconX;
+    if (iconYOut) *iconYOut = iconY;
+    if (menuXOut) *menuXOut = menuX;
+    if (menuYOut) *menuYOut = menuY;
+    if (menuWOut) *menuWOut = menuWidth;
+    if (menuHOut) *menuHOut = menuHeight;
+}
+
 static BOOL KREHudEnsureOverlayServer(NSString **baseURLOut, NSString **error) {
     KREMCPServer *server = [KREMCPServer sharedServer];
     if (!server.running) {
@@ -137,9 +210,13 @@ BOOL KREHudEnable(BOOL enabled, NSString **error) {
             KREHudSetState(NO, NO);
             return NO;
         }
+        double iconX = 0, iconY = 0, menuX = 0, menuY = 0, menuW = 0, menuH = 0;
+        KREHudLayoutForScreen(screenWidth, screenHeight, &iconX, &iconY,
+                              &menuX, &menuY, &menuW, &menuH);
         NSString *reason = nil;
         BOOL ok = KREHudApply(nil, enabled ? 1 : 2, screenWidth, screenHeight,
-                              baseURL, &reason);
+                              baseURL, iconX, iconY, menuX, menuY, menuW,
+                              menuH, &reason);
         if (!ok) {
             KREHudSetState(NO, NO);
             gHudLastError = reason ?: (enabled ? @"HUD enable failed"
@@ -271,8 +348,12 @@ BOOL KREHudCommit(NSString **error) {
             KREHudBuildFrameLocked();
         double screenWidth = 0, screenHeight = 0;
         KREHudScreenSize(&screenWidth, &screenHeight);
+        double iconX = 0, iconY = 0, menuX = 0, menuY = 0, menuW = 0, menuH = 0;
+        KREHudLayoutForScreen(screenWidth, screenHeight, &iconX, &iconY,
+                              &menuX, &menuY, &menuW, &menuH);
         NSString *reason = nil;
         if (!KREHudApply(primitives, 0, screenWidth, screenHeight, nil,
+                         iconX, iconY, menuX, menuY, menuW, menuH,
                          &reason)) {
             gHudLastError = reason ?: @"HUD commit failed";
             KREHudSetState(NO, NO);
@@ -542,9 +623,13 @@ BOOL KREHudShowLauncherIcon(BOOL visible, NSString **error) {
         if (visible && !KREHudEnsureOverlayServer(&baseURL, error)) {
             return NO;
         }
+        double iconX = 0, iconY = 0, menuX = 0, menuY = 0, menuW = 0, menuH = 0;
+        KREHudLayoutForScreen(screenWidth, screenHeight, &iconX, &iconY,
+                              &menuX, &menuY, &menuW, &menuH);
         NSString *reason = nil;
         if (!KREHudApply(nil, visible ? 3 : 4, screenWidth, screenHeight,
-                         baseURL, &reason)) {
+                         baseURL, iconX, iconY, menuX, menuY, menuW, menuH,
+                         &reason)) {
             gHudLastError = reason ?: @"launcher icon update failed";
             KRELogFormat(@"[hud] launcher icon %@ failed: %@",
                 visible ? @"show" : @"hide", gHudLastError);
@@ -578,8 +663,13 @@ BOOL KREHudSetMenuVisible(BOOL visible, NSString **error) {
         if (KREHudMenuVisible() == visible) return YES;
         double screenWidth = 0, screenHeight = 0;
         KREHudScreenSize(&screenWidth, &screenHeight);
+        double iconX = 0, iconY = 0, menuX = 0, menuY = 0, menuW = 0, menuH = 0;
+        KREHudLayoutForScreen(screenWidth, screenHeight, &iconX, &iconY,
+                              &menuX, &menuY, &menuW, &menuH);
         NSString *reason = nil;
-        if (!KREHudApply(nil, 5, screenWidth, screenHeight, nil, &reason)) {
+        if (!KREHudApply(nil, 5, screenWidth, screenHeight, nil,
+                         iconX, iconY, menuX, menuY, menuW, menuH,
+                         &reason)) {
             gHudLastError = reason ?: @"menu toggle failed";
             KRELogFormat(@"[hud] menu %@ failed: %@",
                 visible ? @"open" : @"close", gHudLastError);
@@ -598,6 +688,105 @@ BOOL KREHudSetMenuVisible(BOOL visible, NSString **error) {
 
 BOOL KREHudToggleMenu(NSString **error) {
     return KREHudSetMenuVisible(!KREHudMenuVisible(), error);
+}
+
+static BOOL KREHudApplySimpleAction(NSInteger action, BOOL requireServer,
+                                   NSString **error) {
+    if (error) *error = nil;
+    double screenWidth = 0, screenHeight = 0;
+    KREHudScreenSize(&screenWidth, &screenHeight);
+    NSString *baseURL = nil;
+    if (requireServer && !KREHudEnsureOverlayServer(&baseURL, error)) {
+        return NO;
+    }
+    double iconX = 0, iconY = 0, menuX = 0, menuY = 0, menuW = 0, menuH = 0;
+    KREHudLayoutForScreen(screenWidth, screenHeight, &iconX, &iconY,
+                          &menuX, &menuY, &menuW, &menuH);
+    NSString *reason = nil;
+    if (!KREHudApply(nil, action, screenWidth, screenHeight, baseURL,
+                     iconX, iconY, menuX, menuY, menuW, menuH, &reason)) {
+        gHudLastError = reason ?: @"overlay action failed";
+        KRELogFormat(@"[hud] overlay action %ld failed: %@", (long)action,
+                     gHudLastError);
+        if (error) *error = gHudLastError;
+        return NO;
+    }
+    return YES;
+}
+
+BOOL KREHudShowConfirmMenu(NSString **error) {
+    NSRecursiveLock *lock = KREHudLock();
+    [lock lock];
+    @try {
+        if (!KREHudApplySimpleAction(6, YES, error)) return NO;
+        KRELogWrite(@"[hud] long-press confirm menu shown (Respring / End overlay / Cancel)");
+        return YES;
+    } @finally {
+        [lock unlock];
+    }
+}
+
+BOOL KREHudHideConfirmMenu(NSString **error) {
+    NSRecursiveLock *lock = KREHudLock();
+    [lock lock];
+    @try {
+        if (!KREHudApplySimpleAction(7, NO, error)) return NO;
+        KRELogWrite(@"[hud] long-press confirm menu hidden");
+        return YES;
+    } @finally {
+        [lock unlock];
+    }
+}
+
+BOOL KREHudRespring(NSString **error) {
+    NSRecursiveLock *lock = KREHudLock();
+    [lock lock];
+    @try {
+        if (!KREHudApplySimpleAction(8, NO, error)) return NO;
+        KRELogWrite(@"[hud] respring requested via overlay confirm menu");
+        return YES;
+    } @finally {
+        [lock unlock];
+    }
+}
+
+BOOL KREHudOverlayExit(NSString **error) {
+    NSRecursiveLock *lock = KREHudLock();
+    [lock lock];
+    @try {
+        KREHudStopAllLoops();
+        if (!KREHudApplySimpleAction(9, NO, error)) return NO;
+        KREHudSetState(NO, NO);
+        atomic_store_explicit(&gHudIconVisibleAtomic, NO,
+                              memory_order_release);
+        atomic_store_explicit(&gHudMenuVisibleAtomic, NO,
+                              memory_order_release);
+        KRELogWrite(@"[hud] overlay ended (HUD/EXIT/icon/menu/confirm hidden; KRW remains active until Stop in app)");
+        return YES;
+    } @finally {
+        [lock unlock];
+    }
+}
+
+BOOL KREHudConfirmAction(NSString *action, NSString **error) {
+    if (error) *error = nil;
+    NSString *normalized = [action isKindOfClass:NSString.class] ?
+        action.lowercaseString : @"";
+    if ([normalized isEqualToString:@"respring"]) {
+        return KREHudRespring(error);
+    }
+    if ([normalized isEqualToString:@"exit"] ||
+        [normalized isEqualToString:@"overlay-exit"] ||
+        [normalized isEqualToString:@"end"]) {
+        return KREHudOverlayExit(error);
+    }
+    if ([normalized isEqualToString:@"cancel"] ||
+        normalized.length == 0) {
+        return KREHudHideConfirmMenu(error);
+    }
+    if (error) *error = [NSString stringWithFormat:
+        @"unknown confirm action: %@", action ?: @""];
+    return NO;
 }
 
 BOOL KREHudStopLoop(NSString *loopId) {

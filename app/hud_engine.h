@@ -53,6 +53,16 @@ FOUNDATION_EXPORT BOOL KREHudSetMenuVisible(BOOL visible,
                                             NSString * _Nullable * _Nullable error);
 FOUNDATION_EXPORT BOOL KREHudMenuVisible(void);
 
+/// Long-press confirmation dialog on the overlay icon:
+/// show/hide the confirm window ("Respring" / "End overlay" / "Cancel").
+FOUNDATION_EXPORT BOOL KREHudShowConfirmMenu(NSString * _Nullable * _Nullable error);
+FOUNDATION_EXPORT BOOL KREHudHideConfirmMenu(NSString * _Nullable * _Nullable error);
+/// action: "respring" | "exit" (hide all overlay windows) | "cancel".
+FOUNDATION_EXPORT BOOL KREHudConfirmAction(NSString *action,
+                                           NSString * _Nullable * _Nullable error);
+FOUNDATION_EXPORT BOOL KREHudRespring(NSString * _Nullable * _Nullable error);
+FOUNDATION_EXPORT BOOL KREHudOverlayExit(NSString * _Nullable * _Nullable error);
+
 /// Clears ready/enabled state and stops all loops (called when KRW stops).
 FOUNDATION_EXPORT void KREHudResetForStop(void);
 

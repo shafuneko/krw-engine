@@ -263,12 +263,20 @@ static NSString *const kKREIconHTMLString =
     @"<style>\n"
     @"html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;\n"
     @"-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;}\n"
-    @"#b{width:100%;height:100%;box-sizing:border-box;border-radius:15px;background:rgba(28,28,30,0.94);\n"
-    @"border:1.5px solid rgba(255,255,255,0.88);display:flex;align-items:center;justify-content:center;\n"
-    @"font:700 16px -apple-system,\"Helvetica Neue\",Arial,sans-serif;color:#fff;text-shadow:0 1px 2px #000;\n"
-    @"letter-spacing:0.5px;box-shadow:0 4px 12px rgba(0,0,0,0.45);}\n"
-    @"#b:active{background:rgba(0,122,255,0.96);transform:scale(0.95);}\n"
-    @"</style></head><body><div id=\"b\">H5</div>\n"
+    @"#wrap{position:relative;width:56px;height:56px;}\n"
+    @"#b{position:absolute;left:5px;top:5px;width:46px;height:46px;box-sizing:border-box;border-radius:13px;\n"
+    @"background:rgba(28,28,30,0.94);border:1.5px solid rgba(255,255,255,0.88);display:flex;align-items:center;\n"
+    @"justify-content:center;font:700 15px -apple-system,\"Helvetica Neue\",Arial,sans-serif;color:#fff;\n"
+    @"text-shadow:0 1px 2px #000;box-shadow:0 3px 10px rgba(0,0,0,0.45);transition:background 0.12s, transform 0.12s;}\n"
+    @"#b.tap{background:rgba(0,122,255,0.96);transform:scale(0.94);}\n"
+    @"#ring{position:absolute;left:0;top:0;width:56px;height:56px;transform:rotate(-90deg);pointer-events:none;}\n"
+    @"#ring circle{fill:none;stroke:rgba(0,122,255,0.0);stroke-width:3;stroke-linecap:round;\n"
+    @"stroke-dasharray:157.08;stroke-dashoffset:157.08;}\n"
+    @"#ring.armed circle{stroke:rgba(0,122,255,0.95);}\n"
+    @"#ring.done circle{stroke:rgba(255,159,10,0.98);}\n"
+    @"</style></head><body><div id=\"wrap\">\n"
+    @"<svg id=\"ring\" viewBox=\"0 0 56 56\"><circle cx=\"28\" cy=\"28\" r=\"25\"/></svg>\n"
+    @"<div id=\"b\">H5</div></div>\n"
     @"<script>\n"
     @"(function(){\n"
     @"  function post(cmd,args){\n"
@@ -280,18 +288,101 @@ static NSString *const kKREIconHTMLString =
     @"    }catch(e){return '';}\n"
     @"  }\n"
     @"  var b=document.getElementById('b');\n"
-    @"  var last=0;\n"
-    @"  function tap(e){\n"
-    @"    if(e){e.preventDefault();e.stopPropagation();}\n"
-    @"    var now=Date.now(); if(now-last<180) return; last=now;\n"
-    @"    post('h5gg.overlay.toggleMenu',[]);\n"
-    @"    b.style.background='rgba(0,122,255,0.96)';\n"
-    @"    setTimeout(function(){b.style.background='rgba(28,28,30,0.94)';},160);\n"
+    @"  var ring=document.getElementById('ring');\n"
+    @"  var circle=ring.querySelector('circle');\n"
+    @"  var pressStart=0, startX=0, startY=0, longTimer=null, longFired=false, pressing=false;\n"
+    @"  var RING=157.08;\n"
+    @"  function resetRing(){\n"
+    @"    ring.classList.remove('armed','done');\n"
+    @"    circle.style.transition='none';\n"
+    @"    circle.style.strokeDashoffset=RING;\n"
     @"  }\n"
-    @"  b.addEventListener('click',tap,false);\n"
-    @"  b.addEventListener('touchstart',function(e){tap(e);},{passive:false});\n"
-    @"  post('h5gg.overlayLog',['icon UI loaded']);\n"
+    @"  function startPress(x,y){\n"
+    @"    pressing=true; longFired=false; pressStart=Date.now(); startX=x; startY=y;\n"
+    @"    b.classList.add('tap'); ring.classList.add('armed');\n"
+    @"    circle.style.transition='none'; circle.style.strokeDashoffset=RING;\n"
+    @"    void circle.getBoundingClientRect();\n"
+    @"    circle.style.transition='stroke-dashoffset 800ms linear';\n"
+    @"    circle.style.strokeDashoffset='0';\n"
+    @"    longTimer=setTimeout(function(){\n"
+    @"      if(!pressing) return;\n"
+    @"      longFired=true; pressing=false; b.classList.remove('tap');\n"
+    @"      ring.classList.remove('armed'); ring.classList.add('done');\n"
+    @"      if(navigator.vibrate){ try{ navigator.vibrate(15); }catch(e){} }\n"
+    @"      post('h5gg.overlay.showConfirm',[]);\n"
+    @"    }, 800);\n"
+    @"  }\n"
+    @"  function cancelPress(){\n"
+    @"    if(longTimer){ clearTimeout(longTimer); longTimer=null; }\n"
+    @"    pressing=false; b.classList.remove('tap'); resetRing();\n"
+    @"  }\n"
+    @"  function endPress(){\n"
+    @"    if(!pressing) return;\n"
+    @"    var held=Date.now()-pressStart;\n"
+    @"    if(longTimer){ clearTimeout(longTimer); longTimer=null; }\n"
+    @"    pressing=false; b.classList.remove('tap'); resetRing();\n"
+    @"    if(longFired || held>=800) return;\n"
+    @"    b.classList.add('tap');\n"
+    @"    setTimeout(function(){ b.classList.remove('tap'); },140);\n"
+    @"    post('h5gg.overlay.toggleMenu',[]);\n"
+    @"  }\n"
+    @"  function point(e){ return (e.touches&&e.touches[0])||(e.changedTouches&&e.changedTouches[0])||e; }\n"
+    @"  function down(e){ if(e){e.preventDefault();e.stopPropagation();} var t=point(e); startPress(t.clientX||0,t.clientY||0); }\n"
+    @"  function move(e){\n"
+    @"    if(!pressing) return;\n"
+    @"    var t=point(e);\n"
+    @"    var dx=(t.clientX||0)-startX, dy=(t.clientY||0)-startY;\n"
+    @"    if(dx*dx+dy*dy>144) cancelPress();\n"
+    @"  }\n"
+    @"  function up(e){ if(e){e.preventDefault();e.stopPropagation();} endPress(); }\n"
+    @"  function cancel(e){ if(e){e.preventDefault();e.stopPropagation();} cancelPress(); }\n"
+    @"  b.addEventListener('touchstart',down,{passive:false});\n"
+    @"  b.addEventListener('touchmove',move,{passive:false});\n"
+    @"  b.addEventListener('touchend',up,{passive:false});\n"
+    @"  b.addEventListener('touchcancel',cancel,{passive:false});\n"
+    @"  b.addEventListener('mousedown',down,false);\n"
+    @"  b.addEventListener('mousemove',move,false);\n"
+    @"  b.addEventListener('mouseup',up,false);\n"
+    @"  b.addEventListener('mouseleave',cancel,false);\n"
+    @"  document.addEventListener('contextmenu',function(e){e.preventDefault();},false);\n"
+    @"  post('h5gg.overlayLog',['icon UI loaded (tap=menu toggle, long-press 0.8s=confirm)']);\n"
     @"})();\n"
+    @"</script></body></html>";
+
+static NSString *const kKREConfirmHTMLString =
+    @"<!DOCTYPE html>\n"
+    @"<html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0,user-scalable=no\">\n"
+    @"<style>\n"
+    @"html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;\n"
+    @"-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;\n"
+    @"font-family:-apple-system,\"Helvetica Neue\",Arial,sans-serif;}\n"
+    @"#panel{box-sizing:border-box;width:100%;height:100%;padding:14px 14px 10px;border-radius:16px;\n"
+    @"background:rgba(24,24,28,0.97);border:1.5px solid rgba(255,255,255,0.22);\n"
+    @"box-shadow:0 10px 34px rgba(0,0,0,0.55);display:flex;flex-direction:column;}\n"
+    @"#title{color:#fff;font-weight:700;font-size:16px;text-align:center;margin:2px 0 3px;}\n"
+    @"#sub{color:#9a9aa4;font-size:11px;text-align:center;margin-bottom:10px;}\n"
+    @"button{appearance:none;border:none;border-radius:11px;height:44px;margin:5px 0;font-size:15px;\n"
+    @"font-weight:600;color:#fff;width:100%;}\n"
+    @"#respring{background:rgba(255,59,48,0.92);}\n"
+    @"#exit{background:rgba(255,159,10,0.94);color:#1c1c1e;}\n"
+    @"#cancel{background:rgba(120,120,128,0.45);color:#fff;}\n"
+    @"button:active{transform:scale(0.97);filter:brightness(1.08);}\n"
+    @"#hint{color:#8e8e93;font-size:10px;text-align:center;margin-top:auto;}\n"
+    @"</style></head><body><div id=\"panel\">\n"
+    @"<div id=\"title\">KRW Engine</div><div id=\"sub\">Overlay control</div>\n"
+    @"<button id=\"respring\" onclick=\"act('respring')\">Respring</button>\n"
+    @"<button id=\"exit\" onclick=\"act('exit')\">オーバーレイ終了</button>\n"
+    @"<button id=\"cancel\" onclick=\"act('cancel')\">キャンセル</button>\n"
+    @"<div id=\"hint\">長押しからのみ表示されます</div>\n"
+    @"</div>\n"
+    @"<script>\n"
+    @"function post(cmd,args){\n"
+    @"  try{ var x=new XMLHttpRequest(); x.open('POST','/h5gg',false);\n"
+    @"    x.setRequestHeader('Content-Type','application/json');\n"
+    @"    x.send(JSON.stringify({cmd:cmd,args:args||[]})); }catch(e){}\n"
+    @"}\n"
+    @"function act(a){ post('h5gg.overlay.confirm',[a]); }\n"
+    @"post('h5gg.overlayLog',['confirm UI loaded']);\n"
     @"</script></body></html>";
 
 static NSString *KREMCPOverlayIndexHTML(void) {
@@ -314,6 +405,26 @@ static NSString *KREMCPOverlayIndexHTML(void) {
                                              withString:[inject stringByAppendingString:@"</head>"]];
     } else {
         html = [inject stringByAppendingString:html];
+    }
+    NSString *startup = [NSUserDefaults.standardUserDefaults
+        stringForKey:@"KRWStartupScript"];
+    if (KREMCPOverlayScriptNameOK(startup)) {
+        NSString *encoded = [startup
+            stringByAddingPercentEncodingWithAllowedCharacters:
+                NSCharacterSet.URLQueryAllowedCharacterSet] ?: startup;
+        NSString *tag = [NSString stringWithFormat:
+            @"<script src=\"/ui/script?name=%@\"></script>\n", encoded];
+        NSRange bodyEnd = [html rangeOfString:@"</body>"
+                                      options:NSBackwardsSearch];
+        if (bodyEnd.location != NSNotFound) {
+            html = [html stringByReplacingCharactersInRange:bodyEnd
+                                                 withString:[tag stringByAppendingString:@"</body>"]];
+        } else {
+            html = [html stringByAppendingString:tag];
+        }
+        KREMCPOverlayLogOnce(@"ui:startup",
+            [NSString stringWithFormat:@"GET /ui/index.html includes startup script %@",
+                startup], NO);
     }
     return html;
 }
@@ -1635,6 +1746,16 @@ static void *KREMCPAcceptThread(void *arg) {
         NSData *body = [kKREIconHTMLString dataUsingEncoding:NSUTF8StringEncoding];
         KREMCPOverlayLogOnce(@"ui:icon.html",
             [NSString stringWithFormat:@"GET /ui/icon.html -> %lu bytes",
+                (unsigned long)body.length], NO);
+        [self sendResponse:client status:200 reason:@"OK"
+               contentType:@"text/html; charset=utf-8" body:body
+              extraHeaders:@"Cache-Control: no-store\r\n"];
+        return;
+    }
+    if ([path isEqualToString:@"/ui/confirm.html"]) {
+        NSData *body = [kKREConfirmHTMLString dataUsingEncoding:NSUTF8StringEncoding];
+        KREMCPOverlayLogOnce(@"ui:confirm.html",
+            [NSString stringWithFormat:@"GET /ui/confirm.html -> %lu bytes",
                 (unsigned long)body.length], NO);
         [self sendResponse:client status:200 reason:@"OK"
                contentType:@"text/html; charset=utf-8" body:body
