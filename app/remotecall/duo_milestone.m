@@ -3154,6 +3154,7 @@ static BOOL RCRunDuoRemoteCall(RCDuoRemoteOperation operation,
     RCDuoExceptionMessage returnException = {0};
     BOOL success = NO;
     const BOOL runOverlay = operation != RCDuoRemoteOperationGetPID;
+    NSString *operationName = nil;
 
     RCLog(logger, @"RC DUO BEGIN slide=0x%016llx", info.kernelSlide);
     if (runOverlay && progress) progress(0);
@@ -3813,7 +3814,7 @@ static BOOL RCRunDuoRemoteCall(RCDuoRemoteOperation operation,
     }
 
     if (remotePID) *remotePID = observedPID;
-    NSString *operationName = operation == RCDuoRemoteOperationGetPID ?
+    operationName = operation == RCDuoRemoteOperationGetPID ?
         @"getpid" : (operation == RCDuoRemoteOperationOverlayDemo ?
             @"remote-call" : @"hud-overlay");
     RCLog(logger,
