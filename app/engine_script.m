@@ -2,6 +2,7 @@
 
 #import "engine_bridge.h"
 #import "engine_mem.h"
+#import "krw.h"
 
 #import <JavaScriptCore/JavaScriptCore.h>
 
