@@ -43,7 +43,7 @@ final class AppModel: ObservableObject {
         exploitSummary = HudExploitSummary()
         refreshLogs()
         logObserver = NotificationCenter.default.addObserver(
-            forName: HudLogDidChangeNotification, object: nil, queue: .main
+            forName: NSNotification.Name.HudLogDidChange, object: nil, queue: .main
         ) { [weak self] _ in
             self?.refreshLogs()
         }
