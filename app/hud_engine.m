@@ -220,7 +220,7 @@ BOOL KREHudCommit(NSString **error) {
             KRELogFormat(@"[hud] commit failed: %@", gHudLastError);
             return KREHudFail(error, gHudLastError);
         }
-        gHudLastCommitAt = [NSDate timeIntervalSince1970];
+        gHudLastCommitAt = [[NSDate date] timeIntervalSince1970];
         gHudLastCommittedPrimitives = (unsigned)primitives.count;
         gHudCommitCount++;
         gHudLastError = nil;
