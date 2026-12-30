@@ -5,3 +5,6 @@
 #import "engine_mem.h"
 #import "engine_process.h"
 #import "engine_script.h"
+#import "h5gg_engine.h"
+#import "web_shell.h"
+#import "mcp_server.h"

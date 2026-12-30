@@ -40,6 +40,16 @@ FOUNDATION_EXPORT BOOL KREPMWrite(pid_t pid,
                                   NSData *data,
                                   NSString * _Nullable * _Nullable error);
 
+/// Batch read of small (1..8 byte) values at `count` user addresses using one
+/// resolved task/pmap context. `output8` has a stride of 8 bytes per entry and
+/// `ok` receives 1 for each address that read successfully, 0 otherwise.
+FOUNDATION_EXPORT void KREPMReadBatch(pid_t pid,
+                                      const uint64_t *addresses,
+                                      size_t count,
+                                      size_t size,
+                                      uint8_t * _Nullable output8,
+                                      uint8_t * _Nullable ok);
+
 /// Reads and (when write access is enabled) writes a private marker in this
 /// app through the pm path to prove the live task/pmap/aperture chain.
 FOUNDATION_EXPORT BOOL KREPMSelfTest(NSString * _Nullable * _Nullable error);

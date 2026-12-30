@@ -1,8 +1,11 @@
 # KRW Engine
 
-非脱獄 iOS 27 向けの汎用チートエンジン（H5GG ライクなメモリエディタ / モッドエンジン）v0.1。
+非脱獄 iOS 27 向けの汎用チートエンジン（H5GG ライクなメモリエディタ / モッドエンジン）v0.2。
 H5GG の JB 版が dylib インジェクションで行っていることを、[Terminus](https://github.com/Revealer-team/Terminus)
-の kernel R/W で非 JB のまま実現する位置づけの最小構成。GPL-3.0（上流 Terminus の license / credits を保持）。
+の kernel R/W で非 JB のまま実現する「H5GG 外部版」。GPL-3.0（上流 Terminus の license / credits を保持）。
+UI は [H5GG](https://github.com/H5GG/H5GG)（MIT, Copyright (c) 2023 RootHide）の HTML5 UI と
+`h5gg.*` JS API 契約をそのまま活かし、ネイティブ層だけを WKWebView シェル + Terminus バックエンドに
+差し替えている。
 
 - Bundle ID: `com.shafuneko.krwengine`
 - アプリ名: `KRW Engine`（product: `KRWEngine`）
@@ -17,92 +20,195 @@ H5GG の JB 版が dylib インジェクションで行っていることを、[
   「カーネル R/W による外部メモリの参照 / 書換」のみ。
   - RemoteCall（例外ポート等）を使うのは **SpringBoard のオーバーレイ表示だけ**。
 - **read-only モード（参照のみ）が既定。** 起動直後 / Run Exploit 後は書き込みゲートが閉じており、
-  `pm_write`・スキャナの値編集・フリーズの定期再書き込み・JS の `mem.write` はすべて拒否される。
-  この状態ではメモリ参照・スキャン・ESP/オーバーレイ表示のみ可能。
-- **書き込みは明示的オプトイン。** Exploit タブの「Memory writes (opt-in)」を ON にした時だけ書き込み
-  ゲートが開く（自身のアプリ内マーカーで write/readback セルフテストを実行し、失敗したら閉じたまま）。
-  アプリをバックグラウンドへ送る / KRW 停止 / 再 Run Exploit でゲートは再び閉じる。
+  H5GG の `setValue` / `editAll`、MCP の `write_memory` / `set_value`、`pm_write` はすべて拒否される。
+  この状態ではメモリ参照・スキャン・オーバーレイ表示のみ可能。
+- **書き込みは明示的オプトイン。** ネイティブ Settings の「Memory writes (opt-in)」を ON にした時だけ
+  書き込みゲートが開く（自身のアプリ内マーカーで write/readback セルフテストを実行し、失敗したら
+  閉じたまま）。バックグラウンド遷移 / KRW 停止 / 再 Run Exploit でゲートは再び閉じる。
+- **MCP サーバは認証必須。** 起動ごとにランダム 128-bit トークンを生成し、`Authorization: Bearer`
+  または `X-API-Key` を必須にする。デフォルト OFF。バックグラウンド遷移で停止する。書き込み系ツールは
+  上記オプトインが OFF の間エラーを返す。
 
-## 機能（v0.1）
+## v0.2 の構成
+
+### ネイティブシェル（最小）
+
+- 画面上部のネイティブバー: KRW 状態 / READ-ONLY or WRITE / **Run Exploit** ボタン / 設定（歯車）。
+  設定シートに、書き込みオプトイン、LAN MCP サーバ（ON/OFF・ポート・URL・トークン）、
+  SpringBoard オーバーレイ、Web UI リロード、ログ表示を集約。
+- メイン UI は **WKWebView**。バンドルした H5GG `Index.html` を表示する。
+  - `Documents/www/` に H5GG アセット（`Index.html`, `Index-en.html`, `jquery.min.js`, `initial.js`,
+    `h5gg-js-doc*.js`）をコピーし、`Index.html` の `var h5gg_jquery_stub;` を `jquery.min.js` に
+    置換して `Documents/www/_index_run.html` として読み込む（H5GG 本家 Tweak.mm と同じ手法で
+    CDN 不要）。`Documents` 全体を読み取り許可にして `loadFileURL` するため、`Documents/scripts` の
+    ローカル JS/HTML も読み込める。
+  - WKWebView には `WKUserScript`（documentStart）で `window.h5gg` と `window.krw` を注入。
+    H5GG API は同期呼び出しのため、`window.prompt('__h5gg__', JSON)` → `WKUIDelegate` の
+    `runJavaScriptTextInputPanelWithPrompt` でネイティブ処理 → `completionHandler` で同期応答する。
+    `alert` / `confirm` は `UIAlertController` で表示。`initial.js` も注入し `window.onerror` を設定。
+  - **UIWebView + JSExport を採用しなかった理由**: H5GG 本家の `FloatMenu` / `Tweak.mm` は UIWebView の
+    私有 KVC フック（`documentView.webView.mainFrame.javaScriptContext`, `_setDrawInWebThread:`）と
+    JB 向けコンストラクタ・`task_for_pid` に依存しており、非 JB / 最新 SDK ではそのまま使えないため。
+    H5GG の HTML/JS UI と API 契約はそのまま維持し、ネイティブ層のみ WKWebView + prompt 同期ブリッジに
+    置き換えた。H5GG 本家ソースは `third_party/H5GG/` にライセンスごと vendor（参照用・未コンパイル）。
+
+### h5gg JS API（H5GG 互換）
+
+`window.h5gg` に以下を実装（H5GG 7.9 相当、`h5gg.require()` は 7.9 を返す）:
+
+- `h5gg.require(minver)`
+- `h5gg.setFloatTolerance(value)` — F32/F64 の検索許容誤差（既定 0）
+- `h5gg.searchNumber(value, type, memoryFrom, memoryTo)` — 1 回目は writable リージョンを
+  `[memoryFrom, memoryTo)` で走査、2 回目以降は現在の候補を読み直して絞り込み（H5GG と同じ）。
+  `value` は単一値または範囲 `a~b`（`～` も可）。
+- `h5gg.searchNearby(value, type, range)` — 既存候補の近傍（±range、2–4096）に一致値がある候補だけ残す
+- `h5gg.getValue(address, type)` / `h5gg.setValue(address, value, type)`（set はオプトイン時のみ）
+- `h5gg.editAll(value, type)`（オプトイン時のみ、成功件数を返す）
+- `h5gg.getResultsCount()` / `h5gg.getResults(maxCount, skipCount)` —
+  `{address:"0x...", value:"...", type:"I32"}` の配列
+- `h5gg.clearResults()` — 候補クリア（次の searchNumber は新規検索）
+- `h5gg.getRangesList(filter)` — モジュール範囲 `{name, start:"0x...", end:"0x202..."}`。
+  `filter` 省略で全モジュール、`'0'` でメイン実行ファイル、ファイル名で絞り込み。
+- `h5gg.getProcList(filter)` — `{pid, name}` の配列（exploit 未実行時は null → H5GG Index は
+  クロスプロセス UI を隠す）。`filter` で名前絞り込み。
+- `h5gg.setTargetProc(pid)` — 既存プロセスから検証してアタッチ（失敗で false）。候補クリア。
+- `h5gg.getLocalScripts()` — `Documents/scripts`, `Documents/www`, `Documents` の .js/.html 一覧
+  `{name, path}`
+- `h5gg.loadPlugin` / `h5gg.makeTweak` / `h5gg.pickScriptFile` — 非 JB 外部エンジンでは非対応
+  （ログに案内を出し、makeTweak は説明文字列を返す。スクリプト読み込みは
+  `getLocalScripts` / H5GG Index の「加载脚本」/ MCP `load_js` を使用）
+- 画面系グローバル `setWindowRect` / `setWindowDrag` / `setWindowTouch` / `setWindowVisible` /
+  `setLayoutAction` / `setButtonImage` / `setButtonAction` は WKWebView 全画面シェル向けの互換スタブ。
+- **型**: `I8/U8/I16/U16/I32/U32/I64/U64/F32/F64`（H5GG と同じ並び・文字列表現）。
+- **制限**:
+  - スキャンは H5GG 同様に値サイズへアラインしたオフセットのみ（unaligned 値は対象外）。
+  - スキャン予算は **実際に読めたバイト数** 上限（既定 16 MiB、最大 256 MiB、1 回 90 秒、
+    候補 200,000 件上限）。socket carrier は 8 bytes/recv のため、広い範囲の初回スキャンは
+    予算に達すると `truncated` になる（MCP `scan_number` の結果やログで確認可能）。
+    JS から `krw.setScanBudget(bytes)`、MCP から `scan_number {maxBytes}` で変更可能。
+  - 範囲は H5GG Index の入力欄どおり `0x...` の hex で指定。`getRangesList` の範囲を使えば
+    特定モジュールだけをスキャンできる。
+  - `getRangesList` は task port の `TASK_DYLD_INFO` ではなく、vm_map リージョン先頭の Mach-O
+    ヘッダ走査（`LC_SEGMENT_64` から vm_end を算出、`LC_ID_DYLIB` から名前取得）でモジュールを
+    検出する。メイン実行ファイルと非キャッシュ dylib は取れるが、dyld shared cache 内の個別
+    イメージは別リージョンとして現れないため一覧に出ないことがある（v0.3 で dyld_info 対応可）。
+  - 次スキャン（searchNumber 2 回目以降）は候補を `KREPMReadBatch` でまとめ読みする。
+  - `h5gg.hud.*`（`enable/ready/clear/box/text/line/commit/startLoop/stopLoop`）は **v0.2 では未実装**。
+    互換スタブとして存在し `h5gg.hud.ready()` は `false` を返す（スクリプト側は setInterval 等へ
+    フォールバック可能）。ゲーム上 HUD/ESP 描画は次段（SpringBoard `AXUIPassiveWindow` + RemoteCall +
+    ネイティブ駆動 startLoop + background keep-alive）で実装予定。
+
+### ネイティブコア（Terminus kernel R/W）
 
 1. **Run Exploit** — `krw_init` で KASLR slide 復旧（`libgrabkernel2` が exact kernelcache を
    ダウンロード＆キャッシュ。初回はネット必要）→ ANE exploit → kernel R/W 有効化 →
    `RCDemoResolveTarget` で live layout 解決 → kernel Mach-O ヘッダ確認 → `pm` セルフテスト。
-   失敗時は理由を画面とログに表示し `krw_deinit` で fail closed。進行ログは Log 画面と
-   `Documents/krw-engine.log` に保存。バックグラウンド遷移時は background task 内で `krw_deinit`。
-2. **プロセス一覧 / アタッチ** — kernel R/W で `allproc` リスト（`p_list.le_prev` から先頭を探索し
-   `le_next` で全走査）を列挙。失敗時は PID hash テーブルを走査するフォールバック。pid と
-   プロセス名（live 導出）を表示。行タップでアタッチし、Memory / Scanner / Script の対象にする。
-3. **メモリ読み書き + リージョン** —
-   - **リージョン列挙**: アタッチ先 task の `vm_map` を歩き、各 `vm_map_entry` の
-     start / end / prot（`rw-`, `r-x` など）を一覧表示。タップでそのリージョンをスキャン範囲に選択。
-   - **`pm_read(pid, addr, len)` / `pm_write(pid, addr, bytes)`**: `proc -> proc_ro -> task ->
-     task->map (+0x28) -> vm_map->pmap (+0x58) -> pmap root VA/PA (+0/+8)` を読み、16 KiB ページの
-     3 レベルページテーブルを walking（42-bit: L1 6bit / L2 11bit / L3 11bit、shift 36/25/14。
-     L2 の 32 MiB ブロック記述子にも対応。4-bit MTE allocation tag は保持）。物理ページは
-     42-bit physical aperture（`kernel_layout` 導出の count/table グローバル + live range table）で
-     kernel VA に変換し `krw_kreadbuf` / `krw_kwritebuf` でアクセス。`pm_write` は書き込み後に
-     readback 検証。`pm_read` は canonical kernel アドレスなら直接 `krw_kreadbuf` にフォールバック。
-   - 画面から hex アドレス / 長さ / hex bytes を入れて hex dump 表示・書き込み（書き込みはオプトイン時のみ）。
-   - 上流再利用: Terminus demo に `pm_read/pm_write` そのものは無かった。`krw_socket.m` の
-     socket carrier 設置コードが持つ task/pmap オフセットと 42-bit ページテーブル walking /
-     physical aperture 解決を汎用化して再利用している（`krw_physical_aperture_globals` を
-     `krw_private.[hm]` に追加）。demo の RemoteCall 用 VM コード（`mach_vm_*`）は RemoteCall の
-     作業用メモリ確保用で、プロセスメモリ読み書きには使えなかった。
-   - 制限: 39-bit (legacy) ターゲットには physical aperture が無いため `pm_*` は fail closed
-     （v0.1 は 42-bit Duo ターゲットのみ対応）。転送長上限 1 MiB、UI 表示は先頭 4 KiB。
-     user VA は 39-bit 範囲（`0x7fffffffff` 以下）のみ。
-4. **スキャナ v0** —
-   - 値タイプ: `i32` / `i64` / `f32` / `f64` / `u8`。
-   - 新規 exact scan: 範囲は「rw- リージョン」「全 readable リージョン」「Memory タブで選択した
-     リージョン」から選択。予算（MiB、1–256、既定 32）は **実際に読めたバイト数** の上限で、
-     90 秒の時間上限・候補 100,000 件上限もある。上限到達時は incomplete（truncated）として表示。
-   - 走査は値サイズにアラインしたオフセットのみ（unaligned 値は対象外）。1 MiB チャンクで読み、
-     チャンク内に未マップページがあれば 16 KiB ページ単位にフォールバックして読めるページだけ走査。
-     16 KiB ページ境界を跨ぐ値は 1 MiB チャンク境界が 8 の倍数なので取りこぼさない（予算で
-     途中終了する場合を除く）。
-   - Next Scan: 現在の候補を 1 件ずつ読み直し、入力した新しい値と exact 一致するものだけ残す
-     （ゲーム内で値が変わった後の絞り込み）。候補は 5000 件まで UI 表示。
-   - 候補を選択 → 値編集（Write Value、オプトイン時のみ）→ フリーズ（0.5 秒ごとに再書き込み、
-     オプトイン時のみ。read-only に戻す / KRW 停止で自動的に一時停止）。
-   - 走査はすべてカーネル R/W による外部読み取り。対象プロセスへの注入は無し。
-5. **スクリプト（JavaScriptCore）** — アプリ内に `JavaScriptCore.framework` を埋め込み、ホスト側
-   ワークキュー上で JS を実行。結果と `log()` は Log 画面へ。
-   - API: `log(...)`, `mem.read(addr,size)`（バイト配列）, `mem.readHex(addr,size)`,
-     `mem.write(addr, bytes|hex)`（オプトイン時のみ、read-only では例外）,
-     `mem.scan(value, type, {maxBytes})`（rw- リージョンの新規 exact scan。UI のスキャナ状態は
-     変更しない。最大 5000 件返却・既定 8 MiB・上限 64 MiB）, `mem.regions()`,
-     グローバル `pid` / `name` / `readOnly`。
-   - HTML5 モッドメニュー UI は未実装（v0.2 以降）。v0.1 はスクリプト実行とログのみ。
-6. **オーバーレイ** —
-   - **実機確認済みの SpringBoard RemoteCall 方式**（v0.1 で実装）:
-     フルスクリーン window は SpringBoard 内で `objc_getClass("AXUIPassiveWindow")` して
-     alloc → `initWithWindowScene:`。iPhone 18,3 / iOS 27.2.1 では `AXUIPassiveWindow` だけが
-     `_ignoresHitTest=0x1` を返し、下のアプリへタッチが貫通する（通常の UIWindow +
-     `userInteractionEnabled=NO` 等では貫通しない）。
-     - `windowLevel` は KVC `setValue:forKey:@"windowLevel"` + `NSNumber numberWithInt:1000000`。
-     - 左上 80×80 の小さな interactive な UIWindow（`windowLevel` 1000001、`frame` は
-       `NSValue valueWithBytes:objCType:"{CGRect={CGPoint=dd}{CGSize=dd}}"` + KVC `frame`）に
-       EXIT ボタンを置き、タップで `[UIApplication sharedApplication] terminateWithSuccess`
-       を呼んで respring する（target/action は `addTarget:action:forControlEvents:` に
-       SpringBoard の UIApplication と `terminateWithSuccess` セレクタを渡す）。
-     - 見た目: 半透明赤 tint（`redColor`, alpha 0.28）、中央ラベル「KRW Engine」（白・bold 30pt）、
-       下端バー（黒 alpha 0.55・高さ 64pt）＋ラベル「KRW Engine v0.1 - overlay ON」（白・14pt）。
-       Auto Layout anchor で配置（RemoteCall は GPR 引数＋`atof()` で d0 に 1 個の double を渡せる
-       ため、CGRect を直接渡さず制約ベースにしている）。
-     - window には `accessibilityIdentifier`（`KRWEngineOverlay` / `KRWEngineExit`）を付与し、
-       ON/OFF は SpringBoard の `UIApplication.windows` を走査して既存 window を再利用 / `setHidden:`。
-       アプリ再起動後も二重生成せず、ON/OFF 可能。
-     - ON 後は上流 demo と同様に RemoteCall の後処理で SpringBoard の状態を復元するため、
-       オーバーレイはアプリ終了 / バックグラウンド後も残る。OFF は KRW がアクティブな前景時のみ
-       可能（再起動後は再度 Run Exploit が必要）。read-only モードでもオーバーレイは使用可能
-       （SpringBoard の window を操作するだけで、ゲームメモリには触れない）。
-   - **アプリ内プレビュー**: Overlay 画面に同じ見た目（tint・中央ラベル・下端バー・EXIT・
-     ESP サンプル枠）の簡易プレビューを表示。v0.1 ではゲーム上 ESP 描画は未実装で、v0.2 で
-     同じ AXUIPassiveWindow + RemoteCall パイプラインに ESP ボックス描画を追加する想定。
-     現在の native オーバーレイは tint + ラベル + バー + EXIT のみ。
-7. **ログ** — Log 画面（直近 800 行、コピー / クリア）＋ `Documents/krw-engine.log`
-   （Files アプリから取得可: `UIFileSharingEnabled` / `LSSupportsOpeningDocumentsInPlace`）。
+   失敗時は理由をログへ、`krw_deinit` で fail closed。バックグラウンド遷移時は background task 内で
+   `krw_deinit`。
+2. **プロセス一覧** — kernel R/W で `allproc` リスト（`p_list.le_prev` から先頭を探索し `le_next` で
+   全走査）を列挙。失敗時は PID hash テーブル走査のフォールバック。
+3. **外部メモリ読み書き** — `pm_read` / `pm_write`: `proc -> proc_ro -> task -> task->map (+0x28) ->
+   vm_map->pmap (+0x58) -> pmap root (+0/+8)` を読み、16 KiB ページの 3 レベルページテーブルを
+   walking（42-bit: L1 6bit / L2 11bit / L3 11bit、shift 36/25/14。L2 32 MiB ブロック対応。
+   4-bit MTE tag 保持）。物理ページは 42-bit physical aperture で kernel VA に変換し
+   `krw_kreadbuf` / `krw_kwritebuf` でアクセス。`pm_write` は readback 検証。
+4. **vm_map リージョン** — `vm_map_entry`（xnu-12377 レイアウト: links.next 0x0, start 0x10,
+   end 0x18, object 0x28, flags 0x38, protection bits 7–9 on arm64e）を列挙。
+5. **ログ** — `Documents/krw-engine.log` とネイティブ設定シートの Log、MCP `get_logs`。
+6. **オーバーレイ（v0.1 から継続）** — Settings の Toggle で SpringBoard に
+   `AXUIPassiveWindow`（タッチ貫通）オーバーレイ + 80×80 EXIT ボタン（`terminateWithSuccess` →
+   respring）を RemoteCall で設置/非表示。read-only でも使用可能。JS/MCP からの HUD 描画は未接続。
+
+### LAN MCP サーバ（JSON-RPC 2.0 / Streamable HTTP 互換）
+
+- 設定シートの「LAN MCP server」で ON/OFF、ポートは既定 **8765**（1024–65535 で変更可、起動中は固定）。
+- エンドポイント: `POST /mcp`。`Accept: application/json` でも `text/event-stream` でも **JSON 応答**
+  （`Content-Type: application/json; charset=utf-8`）を返す。`GET /` は簡単な案内テキスト。
+- 認証: `Authorization: Bearer <token>` または `X-API-Key: <token>`。無効/欠落は 401。
+  トークンはアプリ起動ごとにランダム生成（32 hex）。URL・トークンは設定シートと上部バーに表示。
+- JSON-RPC メソッド: `initialize`（protocolVersion をクライアントに合わせる、capabilities
+  `{tools:{}}`、serverInfo）、`notifications/initialized`（204）、`ping`、`tools/list`、
+  `tools/call`。未知メソッドは `-32601`、パース失敗 `-32700`、不正リクエスト `-32600`。
+- `Info.plist` に `NSLocalNetworkUsageDescription` と ATS `NSAllowsArbitraryLoads`（http URL 読み込み用）を追加。
+- サーバは POSIX ソケットで自己完結実装（外部依存なし）。接続は逐次処理（同時 1 リクエスト）。
+- バックグラウンド遷移で停止する（KRW も deinit されるため）。
+
+#### MCP ツール
+
+| ツール | 引数 | 内容 |
+| --- | --- | --- |
+| `engine_status` | — | exploit/KRW 状態、kernel base/slide、attached pid/name、write モード、scan 状態、MCP 情報 |
+| `list_processes` | — | `[{pid, name}]`（kernel allproc） |
+| `attach` | `{pid? , name?}` | プロセスをアタッチ（共有状態。H5GG UI / ネイティブも参照） |
+| `list_regions` | `{pid?}` | `{pid, regions:[{start,end,size,prot,protString,isSubMap}], modules:[{name,start,end}]}` |
+| `read_memory` | `{addr, length, pid?}` | hex 文字列 + ASCII ダンプ（length ≤ 65536） |
+| `write_memory` | `{addr, hexdata, pid?}` | hex bytes 書き込み（**オプトイン時のみ**） |
+| `get_value` | `{addr, type, pid?}` | 型付き値読み出し（I8..F64） |
+| `set_value` | `{addr, type, value, pid?}` | 型付き値書き込み（**オプトイン時のみ**） |
+| `scan_number` | `{value, type, start?, end?, maxBytes?}` | H5GG `searchNumber` 相当。1 回目は新規スキャン、2 回目以降は絞り込み。`{count,truncated,firstScan,...}` |
+| `get_results` | `{count?, offset?}` | 候補一覧 JSON `[{address,value,type}]` |
+| `clear_results` | — | 候補クリア |
+| `eval_js` | `{code}` | WebView ページの JS コンテキストで実行（`h5gg.*` / `krw.*` 利用可）。結果を文字列/JSON で返す |
+| `load_html` | `{html? , url?, name?}` | アプリの WebView に HTML をロード（`h5gg` 注入は維持） |
+| `load_js` | `{code? , url?, name?}` | JS を取得・実行。`name` 指定で `Documents/scripts` に保存 |
+| `save_script` | `{name, code}` | `Documents/scripts` に保存（.js/.html、再起動後も残る） |
+| `list_scripts` | — | `[{name, size, modified}]` |
+| `read_script` | `{name}` | 内容を返す |
+| `delete_script` | `{name}` | 削除 |
+| `get_ui_html` | — | 現在 WebView に読み込まれている HTML（デバッグ用） |
+| `get_logs` | `{tail?}` | 直近ログ（既定 200 行、最大 2000 行） |
+
+`hud_*`（`hud_clear/hud_box/hud_text/hud_line/hud_commit`）は HUD 描画実装後に追加予定（本ビルドでは未提供）。
+
+#### curl 例（同じ LAN の PC から）
+
+```sh
+# 設定シートに表示される URL / token を使う
+URL="http://<iphone-ip>:8765/mcp"
+TOKEN="<token>"
+
+# initialize
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}' \
+  "$URL"
+
+# notifications/initialized (204)
+curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$URL"
+
+# tools/list
+curl -sS -H "X-API-Key: $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' "$URL"
+
+# list_processes → attach → scan_number(100, I32, maxBytes 1MiB) → get_results
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_processes","arguments":{}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"attach","arguments":{"name":"SpringBoard"}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"scan_number","arguments":{"value":"100","type":"I32","maxBytes":1048576}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_results","arguments":{"count":10}}}' "$URL"
+
+# eval_js / load_html / load_js / save_script
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"eval_js","arguments":{"code":"h5gg.getProcList().slice(0,3)"}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"load_html","arguments":{"name":"demo","html":"<html><body><h1>Hello</h1><script>document.body.append('pid='+h5gg.getResultsCount())</script></body></html>"}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"load_js","arguments":{"name":"probe","code":"log('pid', pid, 'regions', h5gg.getRangesList().length); h5gg.getRangesList()"}}}' "$URL"
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"read_script","arguments":{"name":"probe.js"}}}' "$URL"
+
+# 書き込みは Settings の Memory writes (opt-in) を ON にしてから
+curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"write_memory","arguments":{"addr":"0x100000000","hexdata":"00000000"}}}' "$URL"
+```
+
+デバイスが起動していれば `_tools/mcp_client.py` で上記フローの疎通確認ができる
+（`python _tools/mcp_client.py http://<iphone-ip>:8765/mcp <token>`）。ホスト単体テストは
+macOS/ObjC ランタイムが必要なため CI では実行しておらず、JSON-RPC ハンドラは
+`KREHandleMCPJSONRPC` に分離してある。
 
 ## ビルド
 
@@ -137,22 +243,19 @@ copyout サイズ（104 words = 0x1a0 bytes）と異なる。そのため `sourc
 
 ## 使い方
 
-1. アプリ起動 → **Exploit** タブ → **Run Exploit**。初回は kernelcache ダウンロードのため
-   ネット接続が必要（アプリは前景のまま待つ）。成功すると `KRW ready`、layout、`pm self-test PASS`
-   が表示され、Processes が自動更新される（この時点では read-only）。
-2. **Process** タブで pid / 名前を確認し、対象行をタップしてアタッチ（例: SpringBoard、ゲーム）。
-3. **Memory** タブ: アタッチ直後に vm_map リージョンが表示される。リージョンをタップすると
-   Scanner の「selected region」範囲に設定される。hex アドレスと長さで Read Memory（例:
-   Mach-O ヘッダは `0x100000000` 付近、`mh_magic` = `0xfeedfacf`）。書き込みたい場合は
-   Exploit タブで Memory writes を ON にしてから Write Memory。
-4. **Scanner** タブ: タイプ・値・範囲・予算を入れて **New Scan**。ゲーム内で値を変えたら新しい値を
-   入れて **Next Scan**。候補をタップして **Write Value** / **Freeze**（どちらもオプトイン時のみ）。
-5. **Tools → Script**: JavaScriptCore で `mem.*` API を使ったスクリプトを実行（出力は Log 画面）。
-6. **Tools → Overlay**: プレビュー確認後、Toggle ON で SpringBoard に AXUIPassiveWindow オーバーレイ
-   ＋ EXIT ボタンを設置（15–30 秒程度）。ホームやゲームを前面にしても赤 tint + ラベル + 下端バーが
-   出て、タップが下のアプリに貫通するか確認。EXIT（左上 80×80）で respring。Toggle OFF で非表示。
-7. アプリをバックグラウンドへ送ると KRW は自動 deinit され、kernel 状態を復元する
-   （オーバーレイ window は残る）。書き込みゲートも閉じる。
+1. アプリ起動 → 上部バーの **Run Exploit**。初回は kernelcache ダウンロードのためネット接続が必要。
+   成功すると H5GG `Index.html` がリロードされ、プロセス選択 UI（跨进程）が表示される。
+2. H5GG UI のタイトルバーのプロセス名をタップして対象プロセスを選択（`h5gg.getProcList` →
+   `setTargetProc`）。ネイティブ上部バーは KRW 状態 / READ-ONLY or WRITE を表示。
+3. H5GG Index の検索 UI（搜索数值 / 邻近搜索 / 清除 / 全改 / 刷新）で
+   `searchNumber` / `searchNearby` / `getResults` / `getValue` / `setValue` / `editAll` を利用。
+   初回検索が予算超過で `incomplete` になる場合は、検索下限・上限を狭めるか
+   `krw.setScanBudget(bytes)` を調整する。
+4. スクリプトは H5GG Index の「加载脚本」から `Documents/scripts` / `Documents/www` の
+   `.js` / `.html` を選択。または MCP の `load_js` / `load_html` / `save_script` を使う。
+5. 設定（歯車）→ Write policy を ON にすると書き込みが許可される（自己マーカーで write/readback
+   セルフテスト）。MCP を使う場合は設定 → LAN MCP server を ON にし、表示される URL とトークンを使う。
+6. バックグラウンドへ送ると MCP サーバ停止 → KRW deinit（オーバーレイ window は残る）。
 
 ## 実機検証状況（重要）
 
@@ -162,54 +265,61 @@ IPA 生成が成功すること以外はすべて未検証**。以下はオー�
 - iPhone 18,3 / iOS 27.2.1 (24B156) での KASLR 復旧・ANE exploit・socket carrier 確立
   （上流 Terminus の検証済み機種リストに無いため最初の確認点。上流は実行時導出方式で、
   24B156 は他機種で検証済み）。
-- `pm_read` / `pm_write` セルフテスト（own process の読み書き）と、ゲーム/SpringBoard の
-  ユーザー VA 読み書き。特に physical aperture 経由の **書き込み** は上流が read のみ検証して
-  いた経路なので、readback 検証が通るか要確認。失敗時は Log の `pm self-test FAIL: ...` を参照。
-- vm_map リージョン列挙のオフセット（下記調査メモ参照）。検証失敗時は `regions` エラーが
+- `pm_read` / `pm_write` セルフテストと、ゲーム/SpringBoard のユーザー VA 読み書き。特に
+  physical aperture 経由の **書き込み** は上流が read のみ検証していた経路なので readback 検証が
+  通るか要確認。失敗時は Log の `pm self-test FAIL: ...` を参照。
+- vm_map リージョン列挙 / H5GG 検索のオフセット（下記調査メモ参照）。検証失敗時は `regions` エラーが
   Log に出る（fail closed）。
-- プロセス一覧（allproc / pidhash）でゲームや SpringBoard が見えるか、アタッチして操作できるか。
-- スキャナ: 速度（socket carrier は 8 bytes/recv のため遅い）、ヒット精度、Next Scan、編集、
-  フリーズの再書き込み、予算 / タイムアウト / incomplete 表示。
-- JavaScriptCore スクリプト（`mem.read/write/scan/regions`、read-only 時の write 拒否）。
-- オーバーレイ: AXUIPassiveWindow が実際にタッチ貫通するか、tint / 中央ラベル / 下端バーの表示、
-  EXIT ボタンで respring するか（frame の KVC/NSValue と target/action が実機で動くか）、
-  ゲームの上に出るか、アプリ終了 / バックグラウンド後も残るか、OFF で消えるか、RemoteCall の
-  watchdog 余裕（6 秒 pause × 2 + 1 秒 checkin）。動作しない場合は Log の `RC DUO ...` 最初の
-  FAIL 行と `AXUIPassiveWindow` の有無を確認。
-- バックグラウンド遷移時の `krw_deinit`、同一ブート内での再 Run Exploit、書き込みオプトインの
-  セルフテスト。
+- WKWebView シェル: バンドル Index.html の表示、jQuery インライン化、`window.prompt` 同期ブリッジで
+  `h5gg.getProcList` / `setTargetProc` / `searchNumber` / `getResults` / `getValue` / `setValue` /
+  `getRangesList` が動くか。`alert` / `confirm` の表示。`Document` 内のローカル JS/HTML の読み込み。
+- H5GG API の実機挙動: 初回スキャン速度・予算（16 MiB 既定）・候補上限、範囲 `a~b`、F32/F64 許容誤差、
+  次スキャン、近傍検索、editAll、getRangesList のモジュール検出（shared cache イメージは出ないことが
+  ある）、getProcList とアタッチ。
+- MCP サーバ: 実機 Wi-Fi IP の表示、iOS のローカルネットワーク権限プロンプト、curl 例の疎通、
+  `Authorization: Bearer` / `X-API-Key` 認証（401）、`tools/list` / `tools/call` 全ツール、
+  `eval_js` / `load_html` / `load_js` / `save_script` 等、read-only 時の書き込み拒否。
+  ホスト側 JSON-RPC 単体テストは未実行（実機 or macOS で `_tools/mcp_client.py` を使う）。
+- オーバーレイ（v0.1 から継続）: AXUIPassiveWindow のタッチ貫通、tint/ラベル/バー表示、EXIT ボタンで
+  respring、ゲーム上表示、アプリ終了後も残るか、OFF、watchdog 余裕。`h5gg.hud.*` は未実装スタブ。
+- スクリプト実行・`Documents/scripts` 永続化・設定シートの各トグル・バックグラウンド遷移時の
+  クリーンアップと MCP 停止。
 
 ### 24B156 / iPhone 18,3 向け調査メモ
 
 - 上流 Terminus は device_profiles を実行時には読み込まない。`libgrabkernel2` が
   `hw.machine` / `kern.osversion` から appledb.dev 経由で exact kernelcache を取得し、
   `kernel_layout.c` が Mach-O ownership・chained pointer・ARM64 命令パターンから kernel globals と
-  RemoteCall オフセットを導出する。iPhone 18,3 用の追加プロファイル値は不要という設計。
-  `24B156` は検証済み機種と同じ build。
+  RemoteCall オフセットを導出する。
 - proc フィールド（`demo_target.m`）: pid `0x60`, pid_hash_link `0xa0`, proc_ro `0x18`,
   proc_ro_task `0x8`, list_next `0x0` / le_prev `0x8`。task map `0x28`, vm_map pmap `0x58`,
   pmap root `+0/+8`（`krw_socket.m` で実機検証済み）。
-- **vm_map / vm_map_entry オフセット（v0.1 で追加、実機未検証）**: 公開 XNU `xnu-12377.121.6` の
-  `osfmk/vm/vm_map_xnu.h` / `vm_map_store_internal.h` の構造定義から算出。
+- **vm_map / vm_map_entry オフセット（実機未検証）**: 公開 XNU `xnu-12377.121.6` の構造定義から算出。
   - `_vm_map`: `ilock` 0x0–0xF、`unlink_timestamp` 0x10、`vm_map_header` 0x18、
     `links.next` 0x18、`links.prev` 0x20、`links.start` 0x28、`links.end` 0x30、
     `nentries` 0x40、`vm_map_store_root` 0x48、`pmap` 0x58。
-    この計算結果が Terminus の socket carrier が実機検証済みの `map+0x58 = pmap` と一致するため、
-    24B156 もこの XNU レイアウト系と判断している。
+    この計算結果が Terminus の socket carrier が実機検証済みの `map+0x58 = pmap` と一致する。
   - `vm_map_entry`: `links.next` 0x0、`links.prev` 0x8、`start` 0x10、`end` 0x18、
     `links.lock` 0x20、`links.chunk` 0x24、object union 0x28（bit1 = is_sub_map）、
-    vme_alias/offset 0x30、flags 0x38（`protection` は arm64e で bits 7–9、`VM_PROT_READ=1`,
-    `WRITE=2`, `EXECUTE=4`）、wired_count 0x3C。
+    vme_alias/offset 0x30、flags 0x38（`protection` は arm64e で bits 7–9、
+    `VM_PROT_READ=1`, `WRITE=2`, `EXECUTE=4`）、wired_count 0x3C。
   - リストは `&map->hdr.links`（map+0x18）を sentinel とする循環リスト。`KREReadRegions` は
     nentries 上限・start<end・範囲上限を検証し、不正なら fail closed。
+- H5GG の検索は H5GG 本家 `MemScan.h` と同じく **VM_PROT_WRITE を持つリージョン**を対象にし、
+  値サイズへアラインしたオフセットのみ走査する。予算・タイムアウト・候補上限で打ち切った場合は
+  `truncated`（MCP）またはログの `(incomplete: budget/time/cap)` で分かる。
+- モジュール検出は task port の `TASK_DYLD_INFO` が使えないため、各リージョン先頭の Mach-O ヘッダ
+  （`MH_MAGIC_64`）を `pm_read` で読む方式。`LC_SEGMENT_64` の最大 `vmaddr+vmsize` と
+  `fileoff==0` セグメントの `vmaddr` の差をサイズとする（H5GG `getMachoVMSize` と同じ計算）。
+  `LC_ID_DYLIB` の名前をモジュール名に使い、メイン実行ファイルは `MH_EXECUTE` として先頭に並べる。
 - もし実機で layout 導出や pm / regions が失敗する場合は Log の最初の失敗箇所を確認:
   1. kernelcache ダウンロード失敗（ネットワーク / ATS / appledb 応答）。
   2. KASLR 解決失敗（上流は 12 distinct return addresses 等の票条件で fail closed）。
   3. `layout resolution failed: ...` / `layout resolved: ...` の内容。
-  4. `pm self-test FAIL: ...`、`regions ... failed: ...`、`RC DUO ...` の最初の FAIL 行。
+  4. `pm self-test FAIL: ...`、`regions ... failed: ...`、`[h5gg] ...` のエラー行。
 - ビルドは上流の Xcode 27.2 ではなく GitHub の `macos-latest`（Xcode 26.6 / iOS 26.5 SDK）で
-  行う。deployment target は 16.0。`ARCHS = arm64e` は上流同様に必須（Duo RemoteCall は
-  `krw_duo_pac_self_test` で arm64 スライスを拒否する）。
+  行う。`ARCHS = arm64e` は上流同様に必須（Duo RemoteCall は `krw_duo_pac_self_test` で
+  arm64 スライスを拒否する）。
 
 ## 構成
 
@@ -217,23 +327,29 @@ IPA 生成が成功すること以外はすべて未検証**。以下はオー�
 KRWEngine.xcodeproj/            Xcode プロジェクト（scheme: KRWEngine）
 app/
   KRWEngineApp.swift            SwiftUI App / AppDelegate
-  EngineModel.swift             状態管理・シリアル実行キュー・スキャナ/フリーズ/スクリプト
-  ContentView.swift             Exploit / Process / Memory / Scanner / Tools(Script,Overlay,Log)
+  EngineModel.swift             状態管理（exploit / write opt-in / MCP / overlay / log）
+  ContentView.swift             ネイティブ上部バー + WKWebView シェル + 設定シート
   bridging_header.h             Swift bridging header
-  engine_bridge.[hm]            exploit 実行・プロセス/メモリ/リージョン/オーバーレイのブリッジ
-  engine_log.[hm]               画面ログ + Documents/krw-engine.log
+  engine_bridge.[hm]            exploit 実行・attached pid 状態・オーバーレイのブリッジ
+  engine_log.[hm]               ログ + Documents/krw-engine.log
   engine_process.[hm]           allproc / pid hash プロセス列挙
-  engine_mem.[hm]               pm_read/pm_write・vm_map リージョン・値変換・スキャナ
-  engine_script.[hm]            JavaScriptCore ホスト + mem API ブリッジ
+  engine_mem.[hm]               pm_read/pm_write・vm_map リージョン・aperture・batch read
+  engine_script.[hm]            （v0.1 の JSC スクリプトブリッジ。本ビルドでは未使用）
+  h5gg_engine.[hm]              H5GG 互換 h5gg.* エンジン（Terminus バックエンド）
+  web_shell.[hm]                WKWebView シェル + prompt 同期ブリッジ + h5gg JS 注入
+  mcp_server.[hm]               LAN MCP サーバ（POSIX HTTP + JSON-RPC 2.0 + tools）
   demo_target.[hm]              Terminus demo 由来の live layout 解決
   remotecall/                   Terminus demo 由来の Duo RemoteCall + AXUIPassiveWindow overlay
   info.plist / Assets.xcassets
 sources/krw/                    Terminus KRW API（krw_private に aperture accessor 追加）
 sources/kaslr/                  Terminus KASLR slide + kernel layout 導出
-third_party/                    libgrabkernel2 (MIT), partial (MIT)
+third_party/H5GG/               H5GG (MIT) の HTML/JS UI と参照用ソース（Index.html 等はバンドル）
+third_party/libgrabkernel2/     MIT
+third_party/partial/            MIT
 resources/                      HWX テンプレート 12 個
-.github/workflows/build.yml     ビルド + IPA + Release
 _tools/gen_xcodeproj.py         pbxproj 生成スクリプト（開発用）
+_tools/mcp_client.py            実機向け MCP 疎通クライアント（開発用）
+.github/workflows/build.yml     ビルド + IPA + Release
 ```
 
 ## Credits / License
@@ -241,6 +357,9 @@ _tools/gen_xcodeproj.py         pbxproj 生成スクリプト（開発用）
 KRW Engine は [Revealer-team/Terminus](https://github.com/Revealer-team/Terminus)（GPL-3.0）を
 土台にした派生物。`LICENSE.txt`（GPL-3.0）と上流の credits を保持する。
 
+- **H5GG** — [H5GG/H5GG](https://github.com/H5GG/H5GG), MIT License,
+  Copyright (c) 2023 RootHide（`third_party/H5GG/LICENSE`）。HTML5 UI / JS API 契約 /
+  参照ソースを vendor。
 - 0xjohnny — ANE kernel exploit
 - ecc521 — freed-page KASLR slide resolver
 - forcequit — RemoteCall work

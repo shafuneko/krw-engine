@@ -39,6 +39,12 @@ app_files = [
     ("engine_process.m", "engine_process.m", "sourcecode.c.objc"),
     ("engine_script.h", "engine_script.h", "sourcecode.c.h"),
     ("engine_script.m", "engine_script.m", "sourcecode.c.objc"),
+    ("h5gg_engine.h", "h5gg_engine.h", "sourcecode.c.h"),
+    ("h5gg_engine.m", "h5gg_engine.m", "sourcecode.c.objc"),
+    ("web_shell.h", "web_shell.h", "sourcecode.c.h"),
+    ("web_shell.m", "web_shell.m", "sourcecode.c.objc"),
+    ("mcp_server.h", "mcp_server.h", "sourcecode.c.h"),
+    ("mcp_server.m", "mcp_server.m", "sourcecode.c.objc"),
     ("demo_target.h", "demo_target.h", "sourcecode.c.h"),
     ("demo_target.m", "demo_target.m", "sourcecode.c.objc"),
     ("bridging_header.h", "bridging_header.h", "sourcecode.c.h"),
@@ -53,7 +59,8 @@ for key, path, ftype in app_files:
 
 app_source_keys = [
     "engine_bridge.m", "engine_log.m", "engine_mem.m", "engine_process.m",
-    "engine_script.m", "demo_target.m", "KRWEngineApp.swift",
+    "engine_script.m", "h5gg_engine.m", "web_shell.m", "mcp_server.m",
+    "demo_target.m", "KRWEngineApp.swift",
     "EngineModel.swift", "ContentView.swift",
 ]
 for key in app_source_keys:
@@ -129,6 +136,15 @@ for name in sorted(os.listdir(res_dir)):
     add_build(("res", name), ("res", name), resources_phase,
               f"{name} in Resources")
 
+# ---- bundled H5GG HTML/JS UI ----
+h5gg_children = []
+for name in ["Index.html", "Index-en.html", "jquery.min.js", "initial.js",
+             "h5gg-js-doc.js", "h5gg-js-doc-en.js"]:
+    add_file(("h5gg", name), name, name, "file")
+    h5gg_children.append(("h5gg", name))
+    add_build(("h5gg", name), ("h5gg", name), resources_phase,
+              f"{name} in Resources")
+
 # ---- frameworks ----
 add_file(("fw", "UIKit"), "UIKit.framework", "System/Library/Frameworks/UIKit.framework",
          "wrapper.framework", "SDKROOT")
@@ -137,7 +153,10 @@ add_file(("fw", "IOKit"), "IOKit.framework", "System/Library/Frameworks/IOKit.fr
 add_file(("fw", "JavaScriptCore"), "JavaScriptCore.framework",
          "System/Library/Frameworks/JavaScriptCore.framework",
          "wrapper.framework", "SDKROOT")
-for fw in ("UIKit", "IOKit", "JavaScriptCore"):
+add_file(("fw", "WebKit"), "WebKit.framework",
+         "System/Library/Frameworks/WebKit.framework",
+         "wrapper.framework", "SDKROOT")
+for fw in ("UIKit", "IOKit", "JavaScriptCore", "WebKit"):
     add_build(("fw", fw), ("fw", fw), frameworks_phase, f"{fw}.framework in Frameworks")
 
 # ---- product ----
@@ -172,11 +191,14 @@ g_res = add_group("resources", "resources",
 g_frameworks = add_group("Frameworks", None,
                          [("file", file_refs[("fw", "UIKit")][0]),
                           ("file", file_refs[("fw", "IOKit")][0]),
-                          ("file", file_refs[("fw", "JavaScriptCore")][0])])
+                          ("file", file_refs[("fw", "JavaScriptCore")][0]),
+                          ("file", file_refs[("fw", "WebKit")][0])])
+g_h5gg = add_group("h5gg-ui", "third_party/H5GG",
+                   [("file", file_refs[k][0]) for k in h5gg_children])
 g_products = add_group("Products", None, [("file", product_id)])
 g_main = add_group(None, None,
                    [("group", g_app), ("group", g_krw), ("group", g_kaslr),
-                    ("group", g_tp), ("group", g_res),
+                    ("group", g_tp), ("group", g_res), ("group", g_h5gg),
                     ("group", g_frameworks), ("group", g_products)])
 
 # ---- phases / target / project ----

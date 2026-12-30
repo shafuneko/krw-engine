@@ -5,6 +5,15 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef void (^KRELogBlock)(NSString *line);
 
+FOUNDATION_EXPORT NSNotificationName const KREAttachDidChangeNotification;
+
+/// Shared attached-process state (used by the WKWebView h5gg bridge and MCP).
+FOUNDATION_EXPORT void KRESetAttachedProcess(pid_t pid,
+                                             NSString * _Nullable name);
+FOUNDATION_EXPORT pid_t KREAttachedPID(void);
+FOUNDATION_EXPORT NSString *KREAttachedName(void);
+FOUNDATION_EXPORT NSString *KREEngineVersion(void);
+
 /// Runs KASLR + the kernel exploit + target layout resolution + the process
 /// memory self-test. Call from a background thread. Returns YES when kernel
 /// R/W and the live layout are ready. The memory write gate stays closed

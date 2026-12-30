@@ -13,6 +13,10 @@
 #import <unistd.h>
 
 static NSString *gKREExploitSummary = @"KRW is not initialized.";
+static pid_t gKREAttachedPID = 0;
+static NSString *gKREAttachedName = @"";
+NSNotificationName const KREAttachDidChangeNotification =
+    @"KREAttachDidChangeNotification";
 static NSObject *KREBridgeLock(void) {
     static NSObject *lock;
     static dispatch_once_t once;
@@ -20,6 +24,35 @@ static NSObject *KREBridgeLock(void) {
         lock = [NSObject new];
     });
     return lock;
+}
+
+NSString *KREEngineVersion(void) {
+    return @"0.2.0";
+}
+
+void KRESetAttachedProcess(pid_t pid, NSString *name) {
+    @synchronized(KREBridgeLock()) {
+        gKREAttachedPID = pid > 0 ? pid : 0;
+        gKREAttachedName = pid > 0 ? ([name copy] ?: @"") : @"";
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:KREAttachDidChangeNotification
+                          object:nil];
+    });
+    KRELogFormat(@"[attach] pid=%d name=%@", pid, name ?: @"");
+}
+
+pid_t KREAttachedPID(void) {
+    @synchronized(KREBridgeLock()) {
+        return gKREAttachedPID;
+    }
+}
+
+NSString *KREAttachedName(void) {
+    @synchronized(KREBridgeLock()) {
+        return gKREAttachedName ?: @"";
+    }
 }
 
 static void KRESetExploitSummary(NSString *summary) {

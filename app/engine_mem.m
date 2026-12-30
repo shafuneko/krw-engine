@@ -501,6 +501,30 @@ BOOL KREPMWrite(pid_t pid, uint64_t address, NSData *data, NSString **error) {
                                       length, error);
 }
 
+void KREPMReadBatch(pid_t pid, const uint64_t *addresses, size_t count,
+                    size_t size, uint8_t *output8, uint8_t *ok) {
+    if (!addresses || !output8 || !ok) return;
+    memset(ok, 0, count);
+    if (count == 0 || size == 0 || size > 8 || !krw_is_ready()) return;
+    const RCDemoLayout *layout = RCDemoCurrentLayout();
+    KREPMContext context;
+    uint64_t rootVA = 0;
+    if (!KREPMResolveContext(pid, layout, &context, NULL, NULL, &rootVA,
+                             NULL)) return;
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t address = addresses[i];
+        uint64_t end = 0;
+        if (__builtin_add_overflow(address, (uint64_t)size - 1, &end) ||
+            address < 0x1000 || end > kKREUserVAMax) continue;
+        uint8_t *destination = output8 + i * 8;
+        memset(destination, 0, 8);
+        if (KREPMReadRangeWithContext(&context, rootVA, address, size,
+                                      destination, NULL)) {
+            ok[i] = 1;
+        }
+    }
+}
+
 static BOOL KREPMReadSelfTest(NSString **error) {
     const uint64_t original = gKREPMSelfTestWord;
     const uint64_t address = (uint64_t)(uintptr_t)&gKREPMSelfTestWord;
