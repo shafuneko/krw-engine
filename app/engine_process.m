@@ -1,4 +1,4 @@
-#import "hud_process.h"
+#import "engine_process.h"
 
 #import "demo_target.h"
 #import "krw.h"
@@ -8,9 +8,9 @@
 #import <string.h>
 #import <unistd.h>
 
-static NSString *gHudProcessSource = @"none";
+static NSString *gKREProcessSource = @"none";
 
-static uint64_t HudProcCanonicalize(uint64_t raw, uint32_t bits) {
+static uint64_t KREProcCanonicalize(uint64_t raw, uint32_t bits) {
     if (bits != 39 && bits != 42) return 0;
     const uint64_t mask = (UINT64_C(1) << bits) - 1;
     uint64_t value = raw & mask;
@@ -18,15 +18,15 @@ static uint64_t HudProcCanonicalize(uint64_t raw, uint32_t bits) {
     return value;
 }
 
-static uint64_t HudProcPointerForAccess(uint64_t raw, uint32_t bits) {
-    const uint64_t canonical = HudProcCanonicalize(raw, bits);
+static uint64_t KREProcPointerForAccess(uint64_t raw, uint32_t bits) {
+    const uint64_t canonical = KREProcCanonicalize(raw, bits);
     const uint64_t tagMask = UINT64_C(0x0f00000000000000);
     return bits == 42 ?
         (canonical & ~tagMask) | (raw & tagMask) : canonical;
 }
 
-static BOOL HudProcIsKernelPointer(uint64_t value, uint32_t bits) {
-    const uint64_t canonical = HudProcCanonicalize(value, bits);
+static BOOL KREProcIsKernelPointer(uint64_t value, uint32_t bits) {
+    const uint64_t canonical = KREProcCanonicalize(value, bits);
     if (!canonical) return NO;
     const uint64_t top = canonical >> 32;
     return bits == 39 ?
@@ -34,21 +34,21 @@ static BOOL HudProcIsKernelPointer(uint64_t value, uint32_t bits) {
         (top >= UINT64_C(0xfffffc00) && top <= UINT64_C(0xfffffeff));
 }
 
-static BOOL HudProcRead64(uint64_t address, uint64_t *value) {
+static BOOL KREProcRead64(uint64_t address, uint64_t *value) {
     return krw_kreadbuf(address, value, sizeof(*value)) == KRWStatusOK;
 }
 
-static BOOL HudProcReadPointer(uint64_t address, uint32_t bits,
+static BOOL KREProcReadPointer(uint64_t address, uint32_t bits,
                                uint64_t *value) {
     uint64_t raw = 0;
-    if (!HudProcRead64(address, &raw)) return NO;
-    uint64_t resolved = HudProcPointerForAccess(raw, bits);
-    if (!HudProcIsKernelPointer(resolved, bits)) return NO;
+    if (!KREProcRead64(address, &raw)) return NO;
+    uint64_t resolved = KREProcPointerForAccess(raw, bits);
+    if (!KREProcIsKernelPointer(resolved, bits)) return NO;
     *value = resolved;
     return YES;
 }
 
-static NSString *HudProcReadName(const RCDemoLayout *layout, uint64_t proc) {
+static NSString *KREProcReadName(const RCDemoLayout *layout, uint64_t proc) {
     NSString *best = nil;
     NSUInteger bestLength = 0;
     for (uint32_t index = 0;
@@ -82,7 +82,7 @@ static NSString *HudProcReadName(const RCDemoLayout *layout, uint64_t proc) {
     return best ?: @"?";
 }
 
-static NSDictionary<NSString *, id> *HudProcEntry(const RCDemoLayout *layout,
+static NSDictionary<NSString *, id> *KREProcEntry(const RCDemoLayout *layout,
                                                   uint64_t proc) {
     uint32_t pid = UINT32_MAX;
     if (krw_kreadbuf(proc + layout->proc_pid, &pid, sizeof(pid)) !=
@@ -92,13 +92,13 @@ static NSDictionary<NSString *, id> *HudProcEntry(const RCDemoLayout *layout,
     if (pid > 99999) return nil;
     return @{
         @"pid": @(pid),
-        @"name": HudProcReadName(layout, proc),
+        @"name": KREProcReadName(layout, proc),
         @"proc": [NSString stringWithFormat:@"0x%llx", proc],
     };
 }
 
 static NSArray<NSDictionary<NSString *, id> *> *
-HudWalkAllProc(const RCDemoLayout *layout) {
+KREWalkAllProc(const RCDemoLayout *layout) {
     uint64_t selfProc = 0;
     NSString *resolveError = nil;
     if (!RCDemoResolveProcByPID(getpid(), &selfProc, &resolveError)) {
@@ -113,12 +113,12 @@ HudWalkAllProc(const RCDemoLayout *layout) {
     uint64_t head = selfProc;
     for (unsigned step = 0; step < 8192; ++step) {
         uint64_t rawPrev = 0;
-        if (!HudProcRead64(head + 8, &rawPrev)) break;
-        uint64_t prev = HudProcPointerForAccess(rawPrev, bits);
-        if (!HudProcIsKernelPointer(prev, bits)) break;
+        if (!KREProcRead64(head + 8, &rawPrev)) break;
+        uint64_t prev = KREProcPointerForAccess(rawPrev, bits);
+        if (!KREProcIsKernelPointer(prev, bits)) break;
         uint64_t prevNext = 0;
-        if (!HudProcRead64(prev, &prevNext)) break;
-        if (HudProcPointerForAccess(prevNext, bits) != head) break;
+        if (!KREProcRead64(prev, &prevNext)) break;
+        if (KREProcPointerForAccess(prevNext, bits) != head) break;
         uint32_t prevPid = UINT32_MAX;
         if (krw_kreadbuf(prev + layout->proc_pid, &prevPid,
                          sizeof(prevPid)) != KRWStatusOK ||
@@ -128,7 +128,7 @@ HudWalkAllProc(const RCDemoLayout *layout) {
         // The list head's le_prev points at &allproc, whose following bytes
         // can look like a plausible PID. Require a printable proc name so the
         // sentinel is never accepted as a process entry.
-        NSString *prevName = HudProcReadName(layout, prev);
+        NSString *prevName = KREProcReadName(layout, prev);
         if (!prevName.length || [prevName isEqualToString:@"?"]) break;
         head = prev;
     }
@@ -141,10 +141,10 @@ HudWalkAllProc(const RCDemoLayout *layout) {
         NSString *key = [NSString stringWithFormat:@"%llu", proc];
         if ([seen containsObject:key]) break;
         [seen addObject:key];
-        NSDictionary *entry = HudProcEntry(layout, proc);
+        NSDictionary *entry = KREProcEntry(layout, proc);
         if (entry) [out addObject:entry];
         uint64_t next = 0;
-        if (!HudProcReadPointer(proc, bits, &next) || !next) break;
+        if (!KREProcReadPointer(proc, bits, &next) || !next) break;
         proc = next;
     }
     if (out.count < 2) return nil;
@@ -152,18 +152,18 @@ HudWalkAllProc(const RCDemoLayout *layout) {
 }
 
 static NSArray<NSDictionary<NSString *, id> *> *
-HudWalkPIDHash(const RCDemoLayout *layout) {
+KREWalkPIDHash(const RCDemoLayout *layout) {
     const uint32_t bits = layout->kernel_va_bits;
     uint64_t descriptor = 0;
-    if (!HudProcRead64(layout->pid_hash_descriptor, &descriptor)) return nil;
+    if (!KREProcRead64(layout->pid_hash_descriptor, &descriptor)) return nil;
     unsigned shift = (unsigned)((descriptor >> 48) & 0xff);
     if (shift < 32 || shift > 63) return nil;
     uint64_t mask = UINT64_MAX >> shift;
     if (mask < 7 || mask > UINT32_MAX || (mask & (mask + 1)) != 0) return nil;
     // Bound the scan so a malformed descriptor cannot stall the UI thread.
     if (mask + 1 > 65536) return nil;
-    uint64_t table = HudProcPointerForAccess(descriptor, bits);
-    if (!HudProcIsKernelPointer(table, bits) || (table & 7)) return nil;
+    uint64_t table = KREProcPointerForAccess(descriptor, bits);
+    if (!KREProcIsKernelPointer(table, bits) || (table & 7)) return nil;
 
     NSMutableArray<NSDictionary<NSString *, id> *> *out =
         [NSMutableArray array];
@@ -171,10 +171,10 @@ HudWalkPIDHash(const RCDemoLayout *layout) {
     NSMutableSet<NSString *> *seenPid = [NSMutableSet set];
     for (uint64_t bucket = 0; bucket <= mask; ++bucket) {
         uint64_t rawLink = 0;
-        if (!HudProcRead64(table + bucket * 8, &rawLink)) return nil;
+        if (!KREProcRead64(table + bucket * 8, &rawLink)) return nil;
         for (unsigned depth = 0; depth < 64 && rawLink; ++depth) {
-            uint64_t link = HudProcPointerForAccess(rawLink, bits);
-            if (!HudProcIsKernelPointer(link, bits) ||
+            uint64_t link = KREProcPointerForAccess(rawLink, bits);
+            if (!KREProcIsKernelPointer(link, bits) ||
                 link < layout->proc_pid_hash_link) {
                 break;
             }
@@ -182,7 +182,7 @@ HudWalkPIDHash(const RCDemoLayout *layout) {
             NSString *procKey = [NSString stringWithFormat:@"%llu", proc];
             if (![seenProc containsObject:procKey]) {
                 [seenProc addObject:procKey];
-                NSDictionary *entry = HudProcEntry(layout, proc);
+                NSDictionary *entry = KREProcEntry(layout, proc);
                 if (entry) {
                     NSString *pidKey = [NSString stringWithFormat:@"%@",
                         entry[@"pid"]];
@@ -193,7 +193,7 @@ HudWalkPIDHash(const RCDemoLayout *layout) {
                 }
             }
             uint64_t nextRaw = 0;
-            if (!HudProcRead64(link, &nextRaw)) break;
+            if (!KREProcRead64(link, &nextRaw)) break;
             rawLink = nextRaw;
         }
     }
@@ -201,7 +201,7 @@ HudWalkPIDHash(const RCDemoLayout *layout) {
 }
 
 static NSArray<NSDictionary<NSString *, id> *> *
-HudSortProcesses(NSArray<NSDictionary<NSString *, id> *> *list) {
+KRESortProcesses(NSArray<NSDictionary<NSString *, id> *> *list) {
     return [list sortedArrayUsingComparator:^NSComparisonResult(id leftObj,
                                                                 id rightObj) {
         NSDictionary<NSString *, id> *left = leftObj;
@@ -215,8 +215,8 @@ HudSortProcesses(NSArray<NSDictionary<NSString *, id> *> *list) {
 }
 
 NSArray<NSDictionary<NSString *, id> *> *
-HudSnapshotProcesses(NSString **error) {
-    gHudProcessSource = @"none";
+KRESnapshotProcesses(NSString **error) {
+    gKREProcessSource = @"none";
     if (!krw_is_ready()) {
         if (error) *error = @"KRW is not initialized";
         return nil;
@@ -227,12 +227,12 @@ HudSnapshotProcesses(NSString **error) {
         return nil;
     }
 
-    NSArray<NSDictionary<NSString *, id> *> *list = HudWalkAllProc(layout);
+    NSArray<NSDictionary<NSString *, id> *> *list = KREWalkAllProc(layout);
     if (list.count) {
-        gHudProcessSource = @"allproc";
+        gKREProcessSource = @"allproc";
     } else {
-        list = HudWalkPIDHash(layout);
-        if (list.count) gHudProcessSource = @"pidhash";
+        list = KREWalkPIDHash(layout);
+        if (list.count) gKREProcessSource = @"pidhash";
     }
     if (!list.count) {
         if (error) {
@@ -242,9 +242,9 @@ HudSnapshotProcesses(NSString **error) {
         }
         return nil;
     }
-    return HudSortProcesses(list);
+    return KRESortProcesses(list);
 }
 
-NSString *HudProcessSnapshotSource(void) {
-    return gHudProcessSource;
+NSString *KREProcessSnapshotSource(void) {
+    return gKREProcessSource;
 }

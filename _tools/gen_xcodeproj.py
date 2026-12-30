@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate KnivesHUD.xcodeproj/project.pbxproj (classic pbxproj, objectVersion 56)."""
+"""Generate KRWEngine.xcodeproj/project.pbxproj (classic pbxproj, objectVersion 56)."""
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,19 +29,21 @@ def add_build(key, file_key, phase, comment):
 
 # ---- Application sources (group "app") ----
 app_files = [
-    ("hud_bridge.h", "hud_bridge.h", "sourcecode.c.h"),
-    ("hud_bridge.m", "hud_bridge.m", "sourcecode.c.objc"),
-    ("hud_log.h", "hud_log.h", "sourcecode.c.h"),
-    ("hud_log.m", "hud_log.m", "sourcecode.c.objc"),
-    ("hud_pm.h", "hud_pm.h", "sourcecode.c.h"),
-    ("hud_pm.m", "hud_pm.m", "sourcecode.c.objc"),
-    ("hud_process.h", "hud_process.h", "sourcecode.c.h"),
-    ("hud_process.m", "hud_process.m", "sourcecode.c.objc"),
+    ("engine_bridge.h", "engine_bridge.h", "sourcecode.c.h"),
+    ("engine_bridge.m", "engine_bridge.m", "sourcecode.c.objc"),
+    ("engine_log.h", "engine_log.h", "sourcecode.c.h"),
+    ("engine_log.m", "engine_log.m", "sourcecode.c.objc"),
+    ("engine_mem.h", "engine_mem.h", "sourcecode.c.h"),
+    ("engine_mem.m", "engine_mem.m", "sourcecode.c.objc"),
+    ("engine_process.h", "engine_process.h", "sourcecode.c.h"),
+    ("engine_process.m", "engine_process.m", "sourcecode.c.objc"),
+    ("engine_script.h", "engine_script.h", "sourcecode.c.h"),
+    ("engine_script.m", "engine_script.m", "sourcecode.c.objc"),
     ("demo_target.h", "demo_target.h", "sourcecode.c.h"),
     ("demo_target.m", "demo_target.m", "sourcecode.c.objc"),
     ("bridging_header.h", "bridging_header.h", "sourcecode.c.h"),
-    ("KnivesHUDApp.swift", "KnivesHUDApp.swift", "sourcecode.swift"),
-    ("AppModel.swift", "AppModel.swift", "sourcecode.swift"),
+    ("KRWEngineApp.swift", "KRWEngineApp.swift", "sourcecode.swift"),
+    ("EngineModel.swift", "EngineModel.swift", "sourcecode.swift"),
     ("ContentView.swift", "ContentView.swift", "sourcecode.swift"),
     ("info.plist", "info.plist", "text.plist.xml"),
     ("Assets.xcassets", "Assets.xcassets", "folder.assetcatalog"),
@@ -50,8 +52,9 @@ for key, path, ftype in app_files:
     add_file(("app", key), key, path, ftype)
 
 app_source_keys = [
-    "hud_bridge.m", "hud_log.m", "hud_pm.m", "hud_process.m", "demo_target.m",
-    "KnivesHUDApp.swift", "AppModel.swift", "ContentView.swift",
+    "engine_bridge.m", "engine_log.m", "engine_mem.m", "engine_process.m",
+    "engine_script.m", "demo_target.m", "KRWEngineApp.swift",
+    "EngineModel.swift", "ContentView.swift",
 ]
 for key in app_source_keys:
     add_build(("app", key), ("app", key), sources_phase, f"{key} in Sources")
@@ -131,11 +134,14 @@ add_file(("fw", "UIKit"), "UIKit.framework", "System/Library/Frameworks/UIKit.fr
          "wrapper.framework", "SDKROOT")
 add_file(("fw", "IOKit"), "IOKit.framework", "System/Library/Frameworks/IOKit.framework",
          "wrapper.framework", "SDKROOT")
-for fw in ("UIKit", "IOKit"):
+add_file(("fw", "JavaScriptCore"), "JavaScriptCore.framework",
+         "System/Library/Frameworks/JavaScriptCore.framework",
+         "wrapper.framework", "SDKROOT")
+for fw in ("UIKit", "IOKit", "JavaScriptCore"):
     add_build(("fw", fw), ("fw", fw), frameworks_phase, f"{fw}.framework in Frameworks")
 
 # ---- product ----
-product_id = add_file(("product",), "KnivesHUD.app", "KnivesHUD.app",
+product_id = add_file(("product",), "KRWEngine.app", "KRWEngine.app",
                       "wrapper.application", "BUILT_PRODUCTS_DIR")
 product_id = file_refs[("product",)][0]
 
@@ -165,7 +171,8 @@ g_res = add_group("resources", "resources",
                   [("file", file_refs[k][0]) for k in res_children])
 g_frameworks = add_group("Frameworks", None,
                          [("file", file_refs[("fw", "UIKit")][0]),
-                          ("file", file_refs[("fw", "IOKit")][0])])
+                          ("file", file_refs[("fw", "IOKit")][0]),
+                          ("file", file_refs[("fw", "JavaScriptCore")][0])])
 g_products = add_group("Products", None, [("file", product_id)])
 g_main = add_group(None, None,
                    [("group", g_app), ("group", g_krw), ("group", g_kaslr),
@@ -277,9 +284,9 @@ lines.append("/* End PBXGroup section */")
 lines.append("")
 
 lines.append("/* Begin PBXNativeTarget section */")
-lines.append(f"\t\t{target_id} /* KnivesHUD */ = {{")
+lines.append(f"\t\t{target_id} /* KRWEngine */ = {{")
 lines.append("\t\t\tisa = PBXNativeTarget;")
-lines.append(f"\t\t\tbuildConfigurationList = {target_cfg_list} /* Build configuration list for PBXNativeTarget \"KnivesHUD\" */;")
+lines.append(f"\t\t\tbuildConfigurationList = {target_cfg_list} /* Build configuration list for PBXNativeTarget \"KRWEngine\" */;")
 lines.append("\t\t\tbuildPhases = (")
 lines.append(f"\t\t\t\t{sources_phase_id} /* Sources */,")
 lines.append(f"\t\t\t\t{frameworks_phase_id} /* Frameworks */,")
@@ -289,9 +296,9 @@ lines.append("\t\t\tbuildRules = (")
 lines.append("\t\t\t);")
 lines.append("\t\t\tdependencies = (")
 lines.append("\t\t\t);")
-lines.append("\t\t\tname = KnivesHUD;")
-lines.append("\t\t\tproductName = KnivesHUD;")
-lines.append(f"\t\t\tproductReference = {product_id} /* KnivesHUD.app */;")
+lines.append("\t\t\tname = KRWEngine;")
+lines.append("\t\t\tproductName = KRWEngine;")
+lines.append(f"\t\t\tproductReference = {product_id} /* KRWEngine.app */;")
 lines.append("\t\t\tproductType = \"com.apple.product-type.application\";")
 lines.append("\t\t};")
 lines.append("/* End PBXNativeTarget section */")
@@ -309,7 +316,7 @@ lines.append("\t\t\t\t\t\tCreatedOnToolsVersion = 16.0;")
 lines.append("\t\t\t\t\t};")
 lines.append("\t\t\t\t};")
 lines.append("\t\t\t};")
-lines.append(f"\t\t\tbuildConfigurationList = {project_cfg_list} /* Build configuration list for PBXProject \"KnivesHUD\" */;")
+lines.append(f"\t\t\tbuildConfigurationList = {project_cfg_list} /* Build configuration list for PBXProject \"KRWEngine\" */;")
 lines.append("\t\t\tcompatibilityVersion = \"Xcode 14.0\";")
 lines.append("\t\t\tdevelopmentRegion = en;")
 lines.append("\t\t\thasScannedForEncodings = 0;")
@@ -322,7 +329,7 @@ lines.append(f"\t\t\tproductRefGroup = {g_products} /* Products */;")
 lines.append("\t\t\tprojectDirPath = \"\";")
 lines.append("\t\t\tprojectRoot = \"\";")
 lines.append("\t\t\ttargets = (")
-lines.append(f"\t\t\t\t{target_id} /* KnivesHUD */,")
+lines.append(f"\t\t\t\t{target_id} /* KRWEngine */,")
 lines.append("\t\t\t);")
 lines.append("\t\t};")
 lines.append("/* End PBXProject section */")
@@ -419,8 +426,8 @@ common_target_settings = {
     "INFOPLIST_FILE": "app/info.plist",
     "MARKETING_VERSION": "0.1",
     "OTHER_LDFLAGS": ["$(inherited)", "-lcompression", "-lz"],
-    "PRODUCT_BUNDLE_IDENTIFIER": "com.shafuneko.kniveshud",
-    "PRODUCT_NAME": "KnivesHUD",
+    "PRODUCT_BUNDLE_IDENTIFIER": "com.shafuneko.krwengine",
+    "PRODUCT_NAME": "KRWEngine",
     "PROVISIONING_PROFILE_SPECIFIER": "",
     "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
     "SWIFT_OBJC_BRIDGING_HEADER": "app/bridging_header.h",
@@ -441,8 +448,8 @@ lines.append("")
 
 lines.append("/* Begin XCConfigurationList section */")
 for cid, debug, release, comment in (
-    (project_cfg_list, proj_debug, proj_release, 'Build configuration list for PBXProject "KnivesHUD"'),
-    (target_cfg_list, target_debug, target_release, 'Build configuration list for PBXNativeTarget "KnivesHUD"'),
+    (project_cfg_list, proj_debug, proj_release, 'Build configuration list for PBXProject "KRWEngine"'),
+    (target_cfg_list, target_debug, target_release, 'Build configuration list for PBXNativeTarget "KRWEngine"'),
 ):
     lines.append(f"\t\t{cid} /* {comment} */ = {{")
     lines.append("\t\t\tisa = XCConfigurationList;")
@@ -459,7 +466,7 @@ lines.append(f"\trootObject = {project_id} /* Project object */;")
 lines.append("}")
 lines.append("")
 
-out_dir = os.path.join(ROOT, "KnivesHUD.xcodeproj")
+out_dir = os.path.join(ROOT, "KRWEngine.xcodeproj")
 os.makedirs(out_dir, exist_ok=True)
 with open(os.path.join(out_dir, "project.pbxproj"), "w", encoding="utf-8", newline="\n") as fh:
     fh.write("\n".join(lines))

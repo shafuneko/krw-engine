@@ -1,9 +1,9 @@
-#import "hud_bridge.h"
+#import "engine_bridge.h"
 
 #import "demo_target.h"
-#import "hud_log.h"
-#import "hud_pm.h"
-#import "hud_process.h"
+#import "engine_log.h"
+#import "engine_mem.h"
+#import "engine_process.h"
 #import "krw.h"
 #import "krw_private.h"
 #import "remotecall/duo_milestone.h"
@@ -12,8 +12,8 @@
 #import <mach-o/loader.h>
 #import <unistd.h>
 
-static NSString *gHudExploitSummary = @"KRW is not initialized.";
-static NSObject *HudBridgeLock(void) {
+static NSString *gKREExploitSummary = @"KRW is not initialized.";
+static NSObject *KREBridgeLock(void) {
     static NSObject *lock;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -22,31 +22,31 @@ static NSObject *HudBridgeLock(void) {
     return lock;
 }
 
-static void HudSetExploitSummary(NSString *summary) {
-    @synchronized(HudBridgeLock()) {
-        gHudExploitSummary = [summary copy] ?: @"";
+static void KRESetExploitSummary(NSString *summary) {
+    @synchronized(KREBridgeLock()) {
+        gKREExploitSummary = [summary copy] ?: @"";
     }
 }
 
-NSString *HudExploitSummary(void) {
-    @synchronized(HudBridgeLock()) {
-        return gHudExploitSummary;
+NSString *KREExploitSummary(void) {
+    @synchronized(KREBridgeLock()) {
+        return gKREExploitSummary;
     }
 }
 
-BOOL HudExploitReady(void) {
+BOOL KREExploitReady(void) {
     return krw_is_ready() &&
         RCDemoCurrentTarget() != RCDemoTargetUnsupported &&
         RCDemoCurrentLayout() != NULL;
 }
 
-BOOL HudRunExploit(HudLogBlock log) {
+BOOL KRERunExploit(KRELogBlock log) {
     if (!log) log = ^(NSString *line) {};
-    NSString *device = HudDeviceSummary();
-    HudLogWrite([NSString stringWithFormat:@"=== KnivesHUD %@ ===", device]);
+    NSString *device = KREDeviceSummary();
+    KRELogWrite([NSString stringWithFormat:@"=== KRW Engine %@ ===", device]);
     if (krw_is_ready()) {
         log(@"KRW is already active; reusing the current session.");
-        return HudExploitReady();
+        return KREExploitReady();
     }
 
     log(@"Starting KASLR recovery + kernel exploit (network may be required on first run)...");
@@ -62,7 +62,7 @@ BOOL HudRunExploit(HudLogBlock log) {
             log([NSString stringWithFormat:@"cleanup after failed init failed: %@",
                 krw_last_error()]);
         }
-        HudSetExploitSummary(@"KRW init failed. Reboot before retrying if this persists.");
+        KRESetExploitSummary(@"KRW init failed. Reboot before retrying if this persists.");
         return NO;
     }
 
@@ -83,7 +83,7 @@ BOOL HudRunExploit(HudLogBlock log) {
         if (cleanup != KRWStatusOK) {
             log([NSString stringWithFormat:@"cleanup failed: %@", krw_last_error()]);
         }
-        HudSetExploitSummary(@"Kernel header verification failed.");
+        KRESetExploitSummary(@"Kernel header verification failed.");
         return NO;
     }
 
@@ -95,7 +95,7 @@ BOOL HudRunExploit(HudLogBlock log) {
         if (cleanup != KRWStatusOK) {
             log([NSString stringWithFormat:@"cleanup failed: %@", krw_last_error()]);
         }
-        HudSetExploitSummary(@"Layout resolution failed; kernel state restored.");
+        KRESetExploitSummary(@"Layout resolution failed; kernel state restored.");
         return NO;
     }
 
@@ -107,25 +107,27 @@ BOOL HudRunExploit(HudLogBlock log) {
         targetName, layout->kernel_va_bits, layout->proc_name_count,
         layout->tro_lock_return]);
 
+    KRESetWriteAccess(NO);
     NSString *pmError = nil;
-    BOOL pmPassed = HudPMSelfTest(&pmError);
+    BOOL pmPassed = KREPMSelfTest(&pmError);
     if (pmPassed) {
-        log(@"pm self-test PASS (own process read/write via page tables + aperture)");
+        log(@"pm self-test PASS (own process read via page tables + aperture; writes skipped in read-only mode)");
     } else {
         log([NSString stringWithFormat:@"pm self-test FAIL: %@",
             pmError ?: @"unknown error"]);
     }
 
-    HudSetExploitSummary([NSString stringWithFormat:
-        @"KRW ready | slide=0x%llx base=0x%llx | layout=%@ va=%u | carrier=%@ | pm=%@",
+    KRESetExploitSummary([NSString stringWithFormat:
+        @"KRW ready | slide=0x%llx base=0x%llx | layout=%@ va=%u | carrier=%@ | read-only | pm=%@",
         info.kernelSlide, info.kernelBase, targetName, layout->kernel_va_bits,
         socketCarrier ? @"socket" : @"model", pmPassed ? @"PASS" : @"FAIL"]);
-    log(@"Exploit flow complete.");
+    log(@"Exploit flow complete. Memory writes stay disabled until explicitly enabled.");
     return YES;
 }
 
-BOOL HudStopExploit(HudLogBlock log) {
+BOOL KREStopExploit(KRELogBlock log) {
     if (!log) log = ^(NSString *line) {};
+    KRESetWriteAccess(NO);
     if (!krw_is_ready()) {
         // A failed initialization can still leave cleanup pending inside KRW.
         int cleanup = krw_deinit();
@@ -133,7 +135,7 @@ BOOL HudStopExploit(HudLogBlock log) {
             log([NSString stringWithFormat:@"KRW cleanup failed: %@", krw_last_error()]);
             return NO;
         }
-        HudSetExploitSummary(@"KRW is not initialized.");
+        KRESetExploitSummary(@"KRW is not initialized.");
         log(@"KRW is not active; nothing to stop.");
         return YES;
     }
@@ -143,50 +145,73 @@ BOOL HudStopExploit(HudLogBlock log) {
         NSString *message = [NSString stringWithFormat:@"KRW cleanup failed: %@",
             krw_last_error()];
         log(message);
-        HudSetExploitSummary(message);
+        KRESetExploitSummary(message);
         return NO;
     }
-    HudSetExploitSummary(@"KRW stopped. The overlay window, if any, remains in SpringBoard.");
+    KRESetExploitSummary(@"KRW stopped. SpringBoard overlay windows, if any, remain.");
     log(@"KRW stopped. Any SpringBoard overlay window remains visible.");
     return YES;
 }
 
 NSArray<NSDictionary<NSString *, id> *> *
-HudListProcesses(NSString **error) {
-    if (!HudExploitReady()) {
+KREListProcesses(NSString **error) {
+    if (!KREExploitReady()) {
         if (error) *error = @"KRW is not ready; run the exploit first";
         return nil;
     }
     NSArray<NSDictionary<NSString *, id> *> *list =
-        HudSnapshotProcesses(error);
+        KRESnapshotProcesses(error);
     if (list) {
-        HudLogFormat(@"[process] listed %lu processes via %@",
-            (unsigned long)list.count, HudProcessSnapshotSource());
+        KRELogFormat(@"[process] listed %lu processes via %@",
+            (unsigned long)list.count, KREProcessSnapshotSource());
     } else if (error && *error) {
-        HudLogFormat(@"[process] list failed: %@", *error);
+        KRELogFormat(@"[process] list failed: %@", *error);
     }
     return list;
 }
 
-BOOL HudReadMemory(pid_t pid, uint64_t address, size_t length, NSData **output,
+BOOL KREReadMemory(pid_t pid, uint64_t address, size_t length, NSData **output,
                    NSString **error) {
-    if (!HudExploitReady()) {
+    if (!KREExploitReady()) {
         if (error) *error = @"KRW is not ready; run the exploit first";
         return NO;
     }
-    return HudPMRead(pid, address, length, output, error);
+    return KREPMRead(pid, address, length, output, error);
 }
 
-BOOL HudWriteMemory(pid_t pid, uint64_t address, NSData *data,
+BOOL KREWriteMemory(pid_t pid, uint64_t address, NSData *data,
                     NSString **error) {
-    if (!HudExploitReady()) {
+    if (!KREExploitReady()) {
         if (error) *error = @"KRW is not ready; run the exploit first";
         return NO;
     }
-    return HudPMWrite(pid, address, data, error);
+    BOOL ok = KREPMWrite(pid, address, data, error);
+    if (!ok) {
+        KRELogFormat(@"[write] pid=%d addr=0x%llx len=%lu refused/failed: %@",
+            pid, address, (unsigned long)data.length,
+            (error && *error) ? *error : @"unknown error");
+    }
+    return ok;
 }
 
-static BOOL HudOverlayPreconditions(NSString **error) {
+NSArray<NSDictionary<NSString *, id> *> *
+KREListRegions(pid_t pid, NSString **error) {
+    if (!KREExploitReady()) {
+        if (error) *error = @"KRW is not ready; run the exploit first";
+        return nil;
+    }
+    NSArray<NSDictionary<NSString *, id> *> *regions =
+        KRERegions(pid, error);
+    if (regions) {
+        KRELogFormat(@"[regions] pid=%d listed %lu vm_map regions",
+            pid, (unsigned long)regions.count);
+    } else if (error && *error) {
+        KRELogFormat(@"[regions] pid=%d failed: %@", pid, *error);
+    }
+    return regions;
+}
+
+static BOOL KREOverlayPreconditions(NSString **error) {
     if (krw_duo_worker_io_quarantined()) {
         if (error) {
             *error = @"a previous RemoteCall retained unsafe kernel state; reboot is required";
@@ -213,12 +238,12 @@ static BOOL HudOverlayPreconditions(NSString **error) {
     return YES;
 }
 
-BOOL HudSetOverlayEnabled(BOOL enable, void (^progress)(NSInteger),
-                          HudLogBlock log, NSString **error) {
+BOOL KRESetOverlayEnabled(BOOL enable, void (^progress)(NSInteger),
+                          KRELogBlock log, NSString **error) {
     if (!log) log = ^(NSString *line) {};
     if (error) *error = nil;
     NSString *reason = nil;
-    if (!HudOverlayPreconditions(&reason)) {
+    if (!KREOverlayPreconditions(&reason)) {
         if (error) *error = reason;
         log([NSString stringWithFormat:@"overlay %@ refused: %@",
             enable ? @"ON" : @"OFF", reason ?: @"unknown"]);
@@ -255,9 +280,9 @@ BOOL HudSetOverlayEnabled(BOOL enable, void (^progress)(NSInteger),
         return NO;
     }
 
-    log([NSString stringWithFormat:@"RemoteCall overlay %@ starting (SpringBoard)...",
+    log([NSString stringWithFormat:@"RemoteCall overlay %@ starting (SpringBoard AXUIPassiveWindow)...",
         enable ? @"ON" : @"OFF"]);
-    BOOL passed = krw_duo_hud_overlay(enable, progress, ^(NSString *line) {
+    BOOL passed = krw_duo_overlay_control(enable, progress, ^(NSString *line) {
         log(line ?: @"");
     }, &ioError);
 
@@ -285,7 +310,7 @@ BOOL HudSetOverlayEnabled(BOOL enable, void (^progress)(NSInteger),
     return YES;
 }
 
-NSString *HudHexDump(NSData *data, uint64_t baseAddress) {
+NSString *KREHexDump(NSData *data, uint64_t baseAddress) {
     if (!data) return @"";
     NSMutableString *output = [NSMutableString string];
     const uint8_t *bytes = data.bytes;
@@ -311,7 +336,7 @@ NSString *HudHexDump(NSData *data, uint64_t baseAddress) {
     return output;
 }
 
-BOOL HudParseHexUInt64(NSString *text, uint64_t *value) {
+BOOL KREParseHexUInt64(NSString *text, uint64_t *value) {
     if (!text || !value) return NO;
     NSString *trimmed = [[text stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
@@ -330,7 +355,7 @@ BOOL HudParseHexUInt64(NSString *text, uint64_t *value) {
     return YES;
 }
 
-static BOOL HudHexNibble(unichar c, unsigned *nibble) {
+static BOOL KREHexNibble(unichar c, unsigned *nibble) {
     if (c >= '0' && c <= '9') {
         *nibble = (unsigned)(c - '0');
         return YES;
@@ -346,7 +371,7 @@ static BOOL HudHexNibble(unichar c, unsigned *nibble) {
     return NO;
 }
 
-NSData *HudParseHexBytes(NSString *text) {
+NSData *KREParseHexBytes(NSString *text) {
     if (!text) return nil;
     NSString *stripped = [text stringByReplacingOccurrencesOfString:@"0x"
                                                          withString:@""];
@@ -368,8 +393,8 @@ NSData *HudParseHexBytes(NSString *text) {
         if ((token.length % 2) != 0) return nil;
         for (NSUInteger i = 0; i < token.length; i += 2) {
             unsigned high = 0, low = 0;
-            if (!HudHexNibble([token characterAtIndex:i], &high) ||
-                !HudHexNibble([token characterAtIndex:i + 1], &low)) {
+            if (!KREHexNibble([token characterAtIndex:i], &high) ||
+                !KREHexNibble([token characterAtIndex:i + 1], &low)) {
                 return nil;
             }
             uint8_t byte = (uint8_t)((high << 4) | low);
@@ -380,8 +405,8 @@ NSData *HudParseHexBytes(NSString *text) {
     for (NSString *token in parts) {
         if (token.length != 2) return nil;
         unsigned high = 0, low = 0;
-        if (!HudHexNibble([token characterAtIndex:0], &high) ||
-            !HudHexNibble([token characterAtIndex:1], &low)) {
+        if (!KREHexNibble([token characterAtIndex:0], &high) ||
+            !KREHexNibble([token characterAtIndex:1], &low)) {
             return nil;
         }
         uint8_t byte = (uint8_t)((high << 4) | low);

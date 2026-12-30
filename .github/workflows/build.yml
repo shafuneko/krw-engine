@@ -1,4 +1,4 @@
-name: Build KnivesHUD IPA
+name: Build KRW Engine IPA
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: kniveshud-${{ github.workflow }}-${{ github.ref }}
+  group: krw-engine-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -29,18 +29,18 @@ jobs:
           xcode-select -p
           xcodebuild -version
           xcodebuild -showsdks | grep -i iphoneos || true
-          xcodebuild -project KnivesHUD.xcodeproj -list
+          xcodebuild -project KRWEngine.xcodeproj -list
 
-      - name: Build KnivesHUD (Release, unsigned)
+      - name: Build KRWEngine (Release, unsigned)
         run: |
           set -euo pipefail
           xcodebuild \
-            -project KnivesHUD.xcodeproj \
-            -scheme KnivesHUD \
+            -project KRWEngine.xcodeproj \
+            -scheme KRWEngine \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/KnivesHUD" \
+            -derivedDataPath "$RUNNER_TEMP/KRWEngine" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -49,12 +49,12 @@ jobs:
       - name: Package unsigned IPA and SHA256
         run: |
           set -euo pipefail
-          APP="$RUNNER_TEMP/KnivesHUD/Build/Products/Release-iphoneos/KnivesHUD.app"
-          test -f "$APP/KnivesHUD"
+          APP="$RUNNER_TEMP/KRWEngine/Build/Products/Release-iphoneos/KRWEngine.app"
+          test -f "$APP/KRWEngine"
           echo "== app bundle =="
           find "$APP" -maxdepth 2 -type f | sort
           echo "== architectures =="
-          lipo -info "$APP/KnivesHUD"
+          lipo -info "$APP/KRWEngine"
           echo "== hwx templates =="
           ls "$APP"/*.hwx | wc -l
           test "$(ls "$APP"/*.hwx | wc -l | tr -d ' ')" = "12"
@@ -64,25 +64,25 @@ jobs:
           cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
           (
             cd "$RUNNER_TEMP/ipa"
-            ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/KnivesHUD.ipa"
+            ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/KRWEngine.ipa"
           )
           cd "$GITHUB_WORKSPACE"
-          shasum -a 256 KnivesHUD.ipa | tee KnivesHUD.ipa.sha256
-          unzip -l KnivesHUD.ipa | head -40
+          shasum -a 256 KRWEngine.ipa | tee KRWEngine.ipa.sha256
+          unzip -l KRWEngine.ipa | head -40
           {
-            echo "### KnivesHUD.ipa"
+            echo "### KRWEngine.ipa"
             echo ""
             echo "- Commit: \`$GITHUB_SHA\`"
-            echo "- SHA256: \`$(cut -d' ' -f1 KnivesHUD.ipa.sha256)\`"
+            echo "- SHA256: \`$(cut -d' ' -f1 KRWEngine.ipa.sha256)\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: KnivesHUD-ipa
+          name: KRWEngine-ipa
           path: |
-            KnivesHUD.ipa
-            KnivesHUD.ipa.sha256
+            KRWEngine.ipa
+            KRWEngine.ipa.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -94,20 +94,24 @@ jobs:
           set -euo pipefail
           tag="main-latest"
           title="Latest main build"
-          sha256="$(cut -d' ' -f1 KnivesHUD.ipa.sha256)"
-          notes="Unsigned KnivesHUD.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). SHA256: \`$sha256\`. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          sha256="$(cut -d' ' -f1 KRWEngine.ipa.sha256)"
+          notes="Unsigned KRWEngine.ipa built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). SHA256: \`$sha256\`. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
           if gh release view "$tag" >/dev/null 2>&1; then
             gh api --method PATCH \
               "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" \
               -f sha="$GITHUB_SHA" -F force=true >/dev/null
             gh release upload "$tag" \
-              KnivesHUD.ipa KnivesHUD.ipa.sha256 --clobber
+              KRWEngine.ipa KRWEngine.ipa.sha256 --clobber
+            # Drop stale assets from the pre-rename app name, if present.
+            for old_asset in KnivesHUD.ipa KnivesHUD.ipa.sha256; do
+              gh release delete-asset "$tag" "$old_asset" -y >/dev/null 2>&1 || true
+            done
             gh release edit "$tag" --target "$GITHUB_SHA" \
               --title "$title" --notes "$notes" --latest
           else
             gh release create "$tag" \
-              KnivesHUD.ipa KnivesHUD.ipa.sha256 \
+              KRWEngine.ipa KRWEngine.ipa.sha256 \
               --target "$GITHUB_SHA" --title "$title" \
               --notes "$notes" --latest
           fi

@@ -10,9 +10,9 @@ NS_ASSUME_NONNULL_BEGIN
 ///   @"proc" NSString (kernel proc address, hex)
 /// The allproc list is preferred; the PID hash table is the fallback.
 FOUNDATION_EXPORT NSArray<NSDictionary<NSString *, id> *> * _Nullable
-HudSnapshotProcesses(NSString * _Nullable * _Nullable error);
+KRESnapshotProcesses(NSString * _Nullable * _Nullable error);
 
 /// One-line description of where the last successful snapshot came from.
-FOUNDATION_EXPORT NSString *HudProcessSnapshotSource(void);
+FOUNDATION_EXPORT NSString *KREProcessSnapshotSource(void);
 
 NS_ASSUME_NONNULL_END

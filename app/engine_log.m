@@ -1,13 +1,13 @@
-#import "hud_log.h"
+#import "engine_log.h"
 
 #import <sys/sysctl.h>
 #import <unistd.h>
 
-NSNotificationName const HudLogDidChangeNotification =
-    @"HudLogDidChangeNotification";
+NSNotificationName const KRELogDidChangeNotification =
+    @"KRELogDidChangeNotification";
 
-static const NSUInteger kHudLogMaxLines = 800;
-static NSLock *HudLogLock(void) {
+static const NSUInteger kKRELogMaxLines = 800;
+static NSLock *KRELogLock(void) {
     static NSLock *lock;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -16,7 +16,7 @@ static NSLock *HudLogLock(void) {
     return lock;
 }
 
-static NSMutableArray<NSString *> *HudLogLines(void) {
+static NSMutableArray<NSString *> *KRELogLines(void) {
     static NSMutableArray<NSString *> *lines;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -25,11 +25,11 @@ static NSMutableArray<NSString *> *HudLogLines(void) {
     return lines;
 }
 
-static NSFileHandle *HudLogHandle(void) {
+static NSFileHandle *KRELogHandle(void) {
     static NSFileHandle *handle;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *path = HudLogFilePath();
+        NSString *path = KRELogFilePath();
         NSFileManager *manager = [NSFileManager defaultManager];
         if (![manager fileExistsAtPath:path]) {
             [manager createFileAtPath:path contents:nil attributes:nil];
@@ -44,7 +44,7 @@ static NSFileHandle *HudLogHandle(void) {
     return handle;
 }
 
-static NSString *HudSysctlString(const char *name) {
+static NSString *KRESysctlString(const char *name) {
     size_t size = 0;
     if (sysctlbyname(name, NULL, &size, NULL, 0) != 0 || size < 2) {
         return @"?";
@@ -57,7 +57,7 @@ static NSString *HudSysctlString(const char *name) {
     return value.length ? value : @"?";
 }
 
-NSString *HudLogFilePath(void) {
+NSString *KRELogFilePath(void) {
     static NSString *path;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -68,23 +68,23 @@ NSString *HudLogFilePath(void) {
       withIntermediateDirectories:YES
                        attributes:nil
                             error:nil];
-        path = [documents stringByAppendingPathComponent:@"knives-hud.log"];
+        path = [documents stringByAppendingPathComponent:@"krw-engine.log"];
     });
     return path;
 }
 
-NSString *HudDeviceSummary(void) {
+NSString *KREDeviceSummary(void) {
     NSString *version =
         [NSBundle.mainBundle objectForInfoDictionaryKey:
             @"CFBundleShortVersionString"];
     if (![version isKindOfClass:NSString.class]) version = @"0.1";
-    return [NSString stringWithFormat:@"%@ (%@) / iOS %@ (%@) / KnivesHUD %@",
-        HudSysctlString("hw.machine"), HudSysctlString("hw.model"),
-        HudSysctlString("kern.osproductversion"),
-        HudSysctlString("kern.osversion"), version];
+    return [NSString stringWithFormat:@"%@ (%@) / iOS %@ (%@) / KRW Engine %@",
+        KRESysctlString("hw.machine"), KRESysctlString("hw.model"),
+        KRESysctlString("kern.osproductversion"),
+        KRESysctlString("kern.osversion"), version];
 }
 
-static NSDateFormatter *HudLogFormatter(void) {
+static NSDateFormatter *KRELogFormatter(void) {
     static NSDateFormatter *formatter;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -95,16 +95,16 @@ static NSDateFormatter *HudLogFormatter(void) {
     return formatter;
 }
 
-void HudLogWrite(NSString *line) {
+void KRELogWrite(NSString *line) {
     if (line == nil) line = @"";
     NSArray<NSString *> *parts = [line componentsSeparatedByString:@"\n"];
     if (parts.count == 0) return;
 
-    NSLock *lock = HudLogLock();
+    NSLock *lock = KRELogLock();
     [lock lock];
     NSMutableArray<NSString *> *entries = [NSMutableArray array];
     NSDate *now = [NSDate date];
-    NSString *stamp = [HudLogFormatter() stringFromDate:now];
+    NSString *stamp = [KRELogFormatter() stringFromDate:now];
     for (NSString *part in parts) {
         if (part.length == 0 && parts.count > 1) continue;
         [entries addObject:[NSString stringWithFormat:@"[%@] %@", stamp, part]];
@@ -113,12 +113,12 @@ void HudLogWrite(NSString *line) {
         [lock unlock];
         return;
     }
-    NSMutableArray<NSString *> *lines = HudLogLines();
+    NSMutableArray<NSString *> *lines = KRELogLines();
     [lines addObjectsFromArray:entries];
-    if (lines.count > kHudLogMaxLines) {
-        [lines removeObjectsInRange:NSMakeRange(0, lines.count - kHudLogMaxLines)];
+    if (lines.count > kKRELogMaxLines) {
+        [lines removeObjectsInRange:NSMakeRange(0, lines.count - kKRELogMaxLines)];
     }
-    NSFileHandle *handle = HudLogHandle();
+    NSFileHandle *handle = KRELogHandle();
     NSData *data = [[[entries componentsJoinedByString:@"\n"]
         stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
     if (handle && data) {
@@ -131,36 +131,36 @@ void HudLogWrite(NSString *line) {
     [lock unlock];
 
     for (NSString *entry in entries) {
-        NSLog(@"[KnivesHUD] %@", entry);
+        NSLog(@"[KRW Engine] %@", entry);
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter]
-            postNotificationName:HudLogDidChangeNotification
+            postNotificationName:KRELogDidChangeNotification
                           object:nil];
     });
 }
 
-void HudLogFormat(NSString *format, ...) {
+void KRELogFormat(NSString *format, ...) {
     va_list arguments;
     va_start(arguments, format);
     NSString *line = [[NSString alloc] initWithFormat:format arguments:arguments];
     va_end(arguments);
-    HudLogWrite(line);
+    KRELogWrite(line);
 }
 
-NSArray<NSString *> *HudLogRecentLines(void) {
-    NSLock *lock = HudLogLock();
+NSArray<NSString *> *KRELogRecentLines(void) {
+    NSLock *lock = KRELogLock();
     [lock lock];
-    NSArray<NSString *> *copy = [HudLogLines() copy];
+    NSArray<NSString *> *copy = [KRELogLines() copy];
     [lock unlock];
     return copy ?: @[];
 }
 
-void HudLogClear(void) {
-    NSLock *lock = HudLogLock();
+void KRELogClear(void) {
+    NSLock *lock = KRELogLock();
     [lock lock];
-    [HudLogLines() removeAllObjects];
-    NSFileHandle *handle = HudLogHandle();
+    [KRELogLines() removeAllObjects];
+    NSFileHandle *handle = KRELogHandle();
     if (handle) {
         @try {
             [handle truncateFileAtOffset:0];
@@ -171,7 +171,7 @@ void HudLogClear(void) {
     [lock unlock];
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter]
-            postNotificationName:HudLogDidChangeNotification
+            postNotificationName:KRELogDidChangeNotification
                           object:nil];
     });
 }

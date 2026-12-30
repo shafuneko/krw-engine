@@ -2,10 +2,10 @@ import SwiftUI
 import UIKit
 
 @main
-struct KnivesHUDApp: App {
-    @UIApplicationDelegateAdaptor(KnivesHUDAppDelegate.self)
+struct KRWEngineApp: App {
+    @UIApplicationDelegateAdaptor(KRWEngineAppDelegate.self)
     private var appDelegate
-    @StateObject private var model = AppModel()
+    @StateObject private var model = EngineModel()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -19,7 +19,7 @@ struct KnivesHUDApp: App {
     }
 }
 
-final class KnivesHUDAppDelegate: NSObject, UIApplicationDelegate {
+final class KRWEngineAppDelegate: NSObject, UIApplicationDelegate {
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions:
@@ -31,9 +31,9 @@ final class KnivesHUDAppDelegate: NSObject, UIApplicationDelegate {
     func applicationWillTerminate(_ application: UIApplication) {
         // Best-effort synchronous cleanup. The normal path restores kernel
         // state when the scene moves to the background.
-        if HudExploitReady() {
-            _ = HudStopExploit { line in
-                HudLogWrite(line)
+        if KREExploitReady() {
+            _ = KREStopExploit { line in
+                KRELogWrite(line)
             }
         }
     }

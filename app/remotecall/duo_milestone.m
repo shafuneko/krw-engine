@@ -2599,20 +2599,25 @@ static BOOL RCDuoRunOverlay(
 typedef NS_ENUM(NSInteger, RCDuoRemoteOperation) {
     RCDuoRemoteOperationGetPID = 0,
     RCDuoRemoteOperationOverlayDemo = 1,
-    RCDuoRemoteOperationHUDOverlayOn = 2,
-    RCDuoRemoteOperationHUDOverlayOff = 3,
+    RCDuoRemoteOperationOverlayOn = 2,
+    RCDuoRemoteOperationOverlayOff = 3,
 };
 
 /*
- * KnivesHUD SpringBoard overlay.
+ * KRW Engine SpringBoard overlay.
  *
- * RemoteCall can only pass integer arguments in GPRs plus a single double in
- * d0 (seeded by atof() immediately before the consuming objc_msgSend). The
- * overlay therefore leans on Auto Layout anchors for geometry, integer
- * properties for text styling, and atof() for the handful of CGFloat values
- * (window level, alpha, font sizes, bar height). The window is tagged with an
- * accessibility identifier so a later launch can find, hide, or re-show it
- * after the app that created it has exited.
+ * On the validated iPhone 18,3 / 27.2.1 setup, touch-through over another
+ * app requires AXUIPassiveWindow as the full-screen window (looked up inside
+ * SpringBoard with objc_getClass). Window level is set through KVC +
+ * NSNumber; a small interactive UIWindow at the top-left (frame through KVC +
+ * NSValue bytes) carries an EXIT button whose action is
+ * [UIApplication sharedApplication] terminateWithSuccess.
+ *
+ * Geometry of the passive window's subviews uses Auto Layout anchors because
+ * RemoteCall can only pass integer GPR arguments plus one double in d0 (seeded
+ * by atof() immediately before the consuming objc_msgSend). The windows are
+ * tagged with accessibility identifiers so a later launch can find, hide, or
+ * re-show them.
  */
 enum {
     RCDuoHUDPhasePauseSeconds = 6,
@@ -2657,7 +2662,8 @@ static BOOL RCDuoHUDString(krw_log_block_t logger, NSError **error,
                            RCDuoHUDCallContext *context,
                            uint64_t stringClass, uint64_t offset,
                            uint64_t *stringOut) {
-    return RCDuoHUDMessage(logger, error, context, stringClass, "stringWithUTF8String:", 1,
+    return RCDuoHUDMessage(logger, error, context, stringClass,
+                           "stringWithUTF8String:", 1,
                            context->buffer + offset, 0, 0, 0, stringOut);
 }
 
@@ -2668,8 +2674,8 @@ static BOOL RCDuoHUDPreloadDouble(krw_log_block_t logger, NSError **error,
                                   RCDuoHUDCallContext *context,
                                   uint64_t offset) {
     uint64_t arguments[1] = {context->buffer + offset};
-    return RCDuoHUDSend(logger, error, context, context->atofFn, arguments, 1, NULL,
-                        @"atof");
+    return RCDuoHUDSend(logger, error, context, context->atofFn, arguments, 1,
+                        NULL, @"atof");
 }
 
 static BOOL RCDuoHUDConstrain(krw_log_block_t logger, NSError **error,
@@ -2678,17 +2684,17 @@ static BOOL RCDuoHUDConstrain(krw_log_block_t logger, NSError **error,
                               uint64_t targetAnchor,
                               uint64_t constraintOwner) {
     uint64_t anchor = 0, constraint = 0;
-    if (!RCDuoHUDMessage(logger, error, context, view, anchorSelector, 0, 0, 0, 0, 0,
-                         &anchor) || !anchor) {
+    if (!RCDuoHUDMessage(logger, error, context, view, anchorSelector, 0, 0,
+                         0, 0, 0, &anchor) || !anchor) {
         return NO;
     }
-    if (!RCDuoHUDMessage(logger, error, context, anchor, "constraintEqualToAnchor:", 1,
-                         targetAnchor, 0, 0, 0, &constraint) ||
-        !constraint) {
+    if (!RCDuoHUDMessage(logger, error, context, anchor,
+                         "constraintEqualToAnchor:", 1, targetAnchor, 0, 0, 0,
+                         &constraint) || !constraint) {
         return NO;
     }
-    return RCDuoHUDMessage(logger, error, context, constraintOwner, "addConstraint:", 1,
-                           constraint, 0, 0, 0, NULL);
+    return RCDuoHUDMessage(logger, error, context, constraintOwner,
+                           "addConstraint:", 1, constraint, 0, 0, 0, NULL);
 }
 
 static BOOL RCDuoHUDScanWindows(krw_log_block_t logger, NSError **error,
@@ -2705,29 +2711,32 @@ static BOOL RCDuoHUDScanWindows(krw_log_block_t logger, NSError **error,
         return NO;
     }
     uint64_t app = 0, windows = 0, count = 0;
-    if (!RCDuoHUDMessage(logger, error, context, appClass, "sharedApplication", 0, 0, 0, 0,
-                         0, &app) || !app ||
-        !RCDuoHUDMessage(logger, error, context, app, "windows", 0, 0, 0, 0, 0,
-                         &windows) || !windows ||
-        !RCDuoHUDMessage(logger, error, context, windows, "count", 0, 0, 0, 0, 0,
-                         &count)) {
+    if (!RCDuoHUDMessage(logger, error, context, appClass,
+                         "sharedApplication", 0, 0, 0, 0, 0, &app) || !app ||
+        !RCDuoHUDMessage(logger, error, context, app, "windows", 0, 0, 0, 0,
+                         0, &windows) || !windows ||
+        !RCDuoHUDMessage(logger, error, context, windows, "count", 0, 0, 0, 0,
+                         0, &count)) {
         return NO;
     }
     if (count > 64) count = 64;
     for (uint64_t index = 0; index < count; ++index) {
         uint64_t window = 0, windowIdentifier = 0, equal = 0;
-        if (!RCDuoHUDMessage(logger, error, context, windows, "objectAtIndex:", 1, index, 0,
-                             0, 0, &window)) {
+        if (!RCDuoHUDMessage(logger, error, context, windows,
+                             "objectAtIndex:", 1, index, 0, 0, 0,
+                             &window)) {
             return NO;
         }
         if (!window) continue;
-        if (!RCDuoHUDMessage(logger, error, context, window, "accessibilityIdentifier", 0,
-                             0, 0, 0, 0, &windowIdentifier)) {
+        if (!RCDuoHUDMessage(logger, error, context, window,
+                             "accessibilityIdentifier", 0, 0, 0, 0, 0,
+                             &windowIdentifier)) {
             return NO;
         }
         if (!windowIdentifier) continue;
-        if (!RCDuoHUDMessage(logger, error, context, windowIdentifier, "isEqualToString:", 1,
-                             identifier, 0, 0, 0, &equal)) {
+        if (!RCDuoHUDMessage(logger, error, context, windowIdentifier,
+                             "isEqualToString:", 1, identifier, 0, 0, 0,
+                             &equal)) {
             return NO;
         }
         if (equal) {
@@ -2741,6 +2750,23 @@ static BOOL RCDuoHUDScanWindows(krw_log_block_t logger, NSError **error,
     return YES;
 }
 
+// Looks up a class inside SpringBoard itself (needed for private UIKit
+// classes such as AXUIPassiveWindow that are not loaded in this app).
+static BOOL RCDuoHUDLookupClass(krw_log_block_t logger, NSError **error,
+                                RCDuoHUDCallContext *context,
+                                uint64_t objcGetClassFn,
+                                uint64_t classNameOffset,
+                                uint64_t *classOut) {
+    uint64_t arguments[1] = {context->buffer + classNameOffset};
+    uint64_t result = 0;
+    if (!RCDuoHUDSend(logger, error, context, objcGetClassFn, arguments, 1,
+                      &result, @"objc_getClass")) {
+        return NO;
+    }
+    *classOut = result;
+    return YES;
+}
+
 static BOOL RCDuoRunHUDOverlay(
     RCDuoPACSigner *signer, uint64_t targetThread,
     uint64_t targetOriginalOptions, mach_port_t exceptionPort,
@@ -2748,6 +2774,8 @@ static BOOL RCDuoRunHUDOverlay(
     void (^progress)(NSInteger), krw_log_block_t logger, NSError **error) {
     uint64_t objcMsgSend = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT,
                                                          "objc_msgSend");
+    uint64_t objcGetClassFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT,
+                                                           "objc_getClass");
     uint64_t mallocFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "malloc");
     uint64_t memsetFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "memset");
     uint64_t setjmpFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "setjmp");
@@ -2762,10 +2790,10 @@ static BOOL RCDuoRunHUDOverlay(
         RTLD_DEFAULT, "kCFRunLoopDefaultMode");
     uint64_t runLoopMode = runLoopModeSymbol ?
         *(uint64_t *)runLoopModeSymbol : 0;
-    if (!objcMsgSend || !mallocFn || !memsetFn || !setjmpFn ||
-        !difftimeFn || !atofFn || !runLoopFn || !runLoopMode) {
+    if (!objcMsgSend || !objcGetClassFn || !mallocFn || !memsetFn ||
+        !setjmpFn || !difftimeFn || !atofFn || !runLoopFn || !runLoopMode) {
         if (error) *error = RCError(164,
-            @"HUD overlay shared-cache call targets were unavailable");
+            @"overlay shared-cache call targets were unavailable");
         return NO;
     }
     if (!RCDuoTranslateSharedCacheAddress(
@@ -2776,34 +2804,48 @@ static BOOL RCDuoRunHUDOverlay(
     uint64_t windowClass = RCDuoClass(signer, "UIWindow");
     uint64_t viewClass = RCDuoClass(signer, "UIView");
     uint64_t labelClass = RCDuoClass(signer, "UILabel");
+    uint64_t buttonClass = RCDuoClass(signer, "UIButton");
     uint64_t colorClass = RCDuoClass(signer, "UIColor");
     uint64_t fontClass = RCDuoClass(signer, "UIFont");
     uint64_t stringClass = RCDuoClass(signer, "NSString");
+    uint64_t numberClass = RCDuoClass(signer, "NSNumber");
+    uint64_t valueClass = RCDuoClass(signer, "NSValue");
     if (!appClass || !windowClass || !viewClass || !labelClass ||
-        !colorClass || !fontClass || !stringClass) {
+        !buttonClass || !colorClass || !fontClass || !stringClass ||
+        !numberClass || !valueClass) {
         if (error) *error = RCError(165,
-            @"HUD overlay UIKit class resolution failed");
+            @"overlay UIKit class resolution failed");
         return NO;
     }
 
-    char table[0x400] = {0};
+    uint8_t table[0x600] = {0};
     size_t length = 0;
 #define RC_HUD_APPEND_TEXT(variable, text) \
     size_t variable = length; \
     memcpy(table + length, text, sizeof(text)); \
     length += sizeof(text)
-    RC_HUD_APPEND_TEXT(offsetCenterText, "KnivesHUD");
-    RC_HUD_APPEND_TEXT(offsetBottomText, "KnivesHUD v0.1 - overlay ON");
-    RC_HUD_APPEND_TEXT(offsetIdentifier, "KnivesHUDOverlay");
-    RC_HUD_APPEND_TEXT(offsetWindowLevel, "1000000");
+    RC_HUD_APPEND_TEXT(offsetCenterText, "KRW Engine");
+    RC_HUD_APPEND_TEXT(offsetBottomText, "KRW Engine v0.1 - overlay ON");
+    RC_HUD_APPEND_TEXT(offsetIdentifier, "KRWEngineOverlay");
+    RC_HUD_APPEND_TEXT(offsetExitIdentifier, "KRWEngineExit");
+    RC_HUD_APPEND_TEXT(offsetPassiveClass, "AXUIPassiveWindow");
+    RC_HUD_APPEND_TEXT(offsetWindowLevelKey, "windowLevel");
+    RC_HUD_APPEND_TEXT(offsetFrameKey, "frame");
+    RC_HUD_APPEND_TEXT(offsetCGRectType, "{CGRect={CGPoint=dd}{CGSize=dd}}");
+    RC_HUD_APPEND_TEXT(offsetExitTitle, "EXIT");
     RC_HUD_APPEND_TEXT(offsetTintAlpha, "0.28");
     RC_HUD_APPEND_TEXT(offsetBarAlpha, "0.55");
     RC_HUD_APPEND_TEXT(offsetBarHeight, "64");
     RC_HUD_APPEND_TEXT(offsetCenterFont, "30");
     RC_HUD_APPEND_TEXT(offsetBottomFont, "14");
 #undef RC_HUD_APPEND_TEXT
+    length = (length + 7) & ~(size_t)7;
+    size_t offsetCGRect = length;
+    double exitRect[4] = {0.0, 0.0, 80.0, 80.0};
+    memcpy(table + length, exitRect, sizeof(exitRect));
+    length += sizeof(exitRect);
     if (length > sizeof(table)) {
-        if (error) *error = RCError(166, @"HUD overlay string table overflow");
+        if (error) *error = RCError(166, @"overlay string table overflow");
         return NO;
     }
 
@@ -2822,20 +2864,20 @@ static BOOL RCDuoRunHUDOverlay(
     uint64_t arguments[8] = {0};
     uint64_t result = 0;
     if (progress) progress(1);
-    arguments[0] = 0x400;
-    if (!RCDuoHUDSend(logger, error, &context, mallocFn, arguments, 1, &result,
-                      @"hud-malloc")) return NO;
+    arguments[0] = 0x600;
+    if (!RCDuoHUDSend(logger, error, &context, mallocFn, arguments, 1,
+                      &result, @"overlay-malloc")) return NO;
     uint64_t buffer = result;
     if (!buffer) {
         if (error && !*error) *error = RCError(166,
-            @"HUD overlay scratch buffer allocation failed");
+            @"overlay scratch buffer allocation failed");
         return NO;
     }
     arguments[0] = buffer;
     arguments[1] = 0;
-    arguments[2] = 0x400;
+    arguments[2] = 0x600;
     if (!RCDuoHUDSend(logger, error, &context, memsetFn, arguments, 3, NULL,
-                      @"hud-memset")) return NO;
+                      @"overlay-memset")) return NO;
     context.buffer = buffer;
     NSUInteger spills = (length + RCDuoOverlaySpillBytes - 1) /
         RCDuoOverlaySpillBytes;
@@ -2848,229 +2890,342 @@ static BOOL RCDuoRunHUDOverlay(
         arguments[0] = buffer + spill * RCDuoOverlaySpillBytes;
         if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
                 exceptionPort, pending, pendingActive, setjmpFn, arguments, 1,
-                data, 10, NULL, logger, error, @"hud-spill")) return NO;
+                data, 10, NULL, logger, error, @"overlay-spill")) return NO;
     }
 
-    // Reuse an existing KnivesHUDOverlay window across launches so the switch
-    // stays idempotent and never stacks duplicate tints.
-    BOOL found = NO;
-    uint64_t existingWindow = 0, scanned = 0;
-    if (!RCDuoHUDScanWindows(logger, error, &context, appClass, stringClass, offsetIdentifier,
-                             &found, &existingWindow, &scanned)) return NO;
+    // Reuse existing tagged windows across launches so ON/OFF stay idempotent.
+    BOOL foundOverlay = NO, foundExit = NO;
+    uint64_t overlayWindow = 0, exitWindow = 0, scanned = 0;
+    if (!RCDuoHUDScanWindows(logger, error, &context, appClass, stringClass,
+                             offsetIdentifier, &foundOverlay, &overlayWindow,
+                             &scanned)) return NO;
+    if (!RCDuoHUDScanWindows(logger, error, &context, appClass, stringClass,
+                             offsetExitIdentifier, &foundExit, &exitWindow,
+                             &scanned)) return NO;
     if (!enable) {
-        if (found) {
-            if (!RCDuoHUDMessage(logger, error, &context, existingWindow, "setHidden:", 1, 1,
-                                 0, 0, 0, NULL)) return NO;
+        if (foundOverlay &&
+            !RCDuoHUDMessage(logger, error, &context, overlayWindow,
+                             "setHidden:", 1, 1, 0, 0, 0, NULL)) return NO;
+        if (foundExit &&
+            !RCDuoHUDMessage(logger, error, &context, exitWindow,
+                             "setHidden:", 1, 1, 0, 0, 0, NULL)) return NO;
+        if (progress) progress(3);
+        RCLog(logger,
+            @"RC DUO OVERLAY overlay=OFF overlayFound=%d exitFound=%d",
+            foundOverlay, foundExit);
+        return YES;
+    }
+
+    uint64_t app = 0, windows = 0, host = 0, scene = 0;
+    uint64_t white = 0, red = 0, keyWindowLevel = 0, keyFrame = 0;
+    uint64_t frameValue = 0;
+    if (!foundOverlay || !foundExit) {
+        if (!RCDuoHUDMessage(logger, error, &context, appClass,
+                             "sharedApplication", 0, 0, 0, 0, 0, &app) ||
+            !app ||
+            !RCDuoHUDMessage(logger, error, &context, app, "windows", 0, 0, 0,
+                             0, 0, &windows) || !windows ||
+            !RCDuoHUDMessage(logger, error, &context, windows, "firstObject",
+                             0, 0, 0, 0, 0, &host) || !host ||
+            !RCDuoHUDMessage(logger, error, &context, host, "windowScene", 0,
+                             0, 0, 0, 0, &scene) || !scene ||
+            !RCDuoHUDMessage(logger, error, &context, colorClass, "whiteColor",
+                             0, 0, 0, 0, 0, &white) || !white ||
+            !RCDuoHUDMessage(logger, error, &context, colorClass, "redColor",
+                             0, 0, 0, 0, 0, &red) || !red ||
+            !RCDuoHUDString(logger, error, &context, stringClass,
+                            offsetWindowLevelKey, &keyWindowLevel) ||
+            !keyWindowLevel ||
+            !RCDuoHUDString(logger, error, &context, stringClass,
+                            offsetFrameKey, &keyFrame) || !keyFrame ||
+            !RCDuoHUDMessage(logger, error, &context, valueClass,
+                             "valueWithBytes:objCType:", 2,
+                             buffer + offsetCGRect,
+                             buffer + offsetCGRectType, 0, 0,
+                             &frameValue) || !frameValue) {
+            if (error && !*error) *error = RCError(166,
+                @"overlay scene or KVC constants unavailable");
+            return NO;
         }
-        if (progress) progress(3);
-        RCLog(logger,
-            @"RC DUO HUD overlay=OFF window=0x%016llx found=%d scanned=%llu",
-            existingWindow, found, scanned);
-        return YES;
     }
-    if (found) {
-        if (!RCDuoHUDMessage(logger, error, &context, existingWindow, "setHidden:", 1, 0, 0,
+
+    BOOL created = NO;
+
+    if (!foundOverlay) {
+        created = YES;
+        uint64_t passiveWindowClass = 0;
+        if (!RCDuoHUDLookupClass(logger, error, &context, objcGetClassFn,
+                                 offsetPassiveClass, &passiveWindowClass) ||
+            !passiveWindowClass) {
+            if (error && !*error) *error = RCError(166,
+                @"AXUIPassiveWindow is unavailable in SpringBoard");
+            return NO;
+        }
+
+        // ---- phase 1: passive window, tint, tint constraints ----
+        uint64_t window = 0, levelNumber = 0;
+        if (!RCDuoHUDMessage(logger, error, &context, passiveWindowClass,
+                             "alloc", 0, 0, 0, 0, 0, &window) ||
+            !window ||
+            !RCDuoHUDMessage(logger, error, &context, window,
+                             "initWithWindowScene:", 1, scene, 0, 0, 0,
+                             &window) || !window ||
+            !RCDuoHUDMessage(logger, error, &context, numberClass,
+                             "numberWithInt:", 1, 1000000, 0, 0, 0,
+                             &levelNumber) || !levelNumber ||
+            !RCDuoHUDMessage(logger, error, &context, window,
+                             "setValue:forKey:", 2, levelNumber,
+                             keyWindowLevel, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, window, "setHidden:", 1,
+                             1, 0, 0, 0, NULL)) {
+            if (error && !*error) *error = RCError(166,
+                @"AXUIPassiveWindow creation failed");
+            return NO;
+        }
+        uint64_t identifier = 0;
+        if (!RCDuoHUDString(logger, error, &context, stringClass,
+                            offsetIdentifier, &identifier) || !identifier ||
+            !RCDuoHUDMessage(logger, error, &context, window,
+                             "setAccessibilityIdentifier:", 1, identifier, 0,
                              0, 0, NULL)) return NO;
+
+        uint64_t winLeading = 0, winTrailing = 0, winTop = 0, winBottom = 0;
+        uint64_t winCenterX = 0, winCenterY = 0;
+        if (!RCDuoHUDMessage(logger, error, &context, window, "leadingAnchor",
+                             0, 0, 0, 0, 0, &winLeading) || !winLeading ||
+            !RCDuoHUDMessage(logger, error, &context, window, "trailingAnchor",
+                             0, 0, 0, 0, 0, &winTrailing) || !winTrailing ||
+            !RCDuoHUDMessage(logger, error, &context, window, "topAnchor", 0,
+                             0, 0, 0, 0, &winTop) || !winTop ||
+            !RCDuoHUDMessage(logger, error, &context, window, "bottomAnchor",
+                             0, 0, 0, 0, 0, &winBottom) || !winBottom ||
+            !RCDuoHUDMessage(logger, error, &context, window, "centerXAnchor",
+                             0, 0, 0, 0, 0, &winCenterX) || !winCenterX ||
+            !RCDuoHUDMessage(logger, error, &context, window, "centerYAnchor",
+                             0, 0, 0, 0, 0, &winCenterY) || !winCenterY)
+            return NO;
+
+        uint64_t tint = 0;
+        if (!RCDuoHUDMessage(logger, error, &context, viewClass, "alloc", 0, 0,
+                             0, 0, 0, &tint) ||
+            !RCDuoHUDMessage(logger, error, &context, tint, "init", 0, 0, 0,
+                             0, 0, &tint) || !tint ||
+            !RCDuoHUDMessage(logger, error, &context, tint,
+                             "setBackgroundColor:", 1, red, 0, 0, 0, NULL) ||
+            !RCDuoHUDPreloadDouble(logger, error, &context,
+                                   offsetTintAlpha) ||
+            !RCDuoHUDMessage(logger, error, &context, tint, "setAlpha:", 0, 0,
+                             0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, tint,
+                             "setTranslatesAutoresizingMaskIntoConstraints:",
+                             1, 0, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, window, "addSubview:", 1,
+                             tint, 0, 0, 0, NULL) ||
+            !RCDuoHUDConstrain(logger, error, &context, tint, "leadingAnchor",
+                               winLeading, window) ||
+            !RCDuoHUDConstrain(logger, error, &context, tint,
+                               "trailingAnchor", winTrailing, window) ||
+            !RCDuoHUDConstrain(logger, error, &context, tint, "topAnchor",
+                               winTop, window) ||
+            !RCDuoHUDConstrain(logger, error, &context, tint, "bottomAnchor",
+                               winBottom, window)) return NO;
+
+        if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive,
+                RCDuoHUDPhasePauseSeconds, difftimeFn, runLoopFn, runLoopMode,
+                logger, error, @"overlay-phase-1")) return NO;
+        if (progress) progress(2);
+
+        // ---- phase 2: center label, bottom bar, bar constraints ----
+        uint64_t centerText = 0, centerLabel = 0, centerFont = 0;
+        if (!RCDuoHUDString(logger, error, &context, stringClass,
+                            offsetCenterText, &centerText) || !centerText ||
+            !RCDuoHUDMessage(logger, error, &context, labelClass, "alloc", 0,
+                             0, 0, 0, 0, &centerLabel) ||
+            !RCDuoHUDMessage(logger, error, &context, centerLabel, "init", 0,
+                             0, 0, 0, 0, &centerLabel) || !centerLabel ||
+            !RCDuoHUDMessage(logger, error, &context, centerLabel, "setText:",
+                             1, centerText, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, centerLabel,
+                             "setTextColor:", 1, white, 0, 0, 0, NULL) ||
+            !RCDuoHUDPreloadDouble(logger, error, &context,
+                                   offsetCenterFont) ||
+            !RCDuoHUDMessage(logger, error, &context, fontClass,
+                             "boldSystemFontOfSize:", 0, 0, 0, 0, 0,
+                             &centerFont) || !centerFont ||
+            !RCDuoHUDMessage(logger, error, &context, centerLabel, "setFont:",
+                             1, centerFont, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, centerLabel,
+                             "setTextAlignment:", 1, 1, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, centerLabel,
+                             "setNumberOfLines:", 1, 0, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, centerLabel,
+                             "setTranslatesAutoresizingMaskIntoConstraints:",
+                             1, 0, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, window, "addSubview:", 1,
+                             centerLabel, 0, 0, 0, NULL) ||
+            !RCDuoHUDConstrain(logger, error, &context, centerLabel,
+                               "centerXAnchor", winCenterX, window) ||
+            !RCDuoHUDConstrain(logger, error, &context, centerLabel,
+                               "centerYAnchor", winCenterY, window)) return NO;
+
+        uint64_t bar = 0;
+        if (!RCDuoHUDMessage(logger, error, &context, viewClass, "alloc", 0, 0,
+                             0, 0, 0, &bar) ||
+            !RCDuoHUDMessage(logger, error, &context, bar, "init", 0, 0, 0, 0,
+                             0, &bar) || !bar ||
+            !RCDuoHUDPreloadDouble(logger, error, &context, offsetBarAlpha) ||
+            !RCDuoHUDMessage(logger, error, &context, bar, "setAlpha:", 0, 0,
+                             0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, bar,
+                             "setTranslatesAutoresizingMaskIntoConstraints:",
+                             1, 0, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, window, "addSubview:", 1,
+                             bar, 0, 0, 0, NULL) ||
+            !RCDuoHUDConstrain(logger, error, &context, bar, "leadingAnchor",
+                               winLeading, window) ||
+            !RCDuoHUDConstrain(logger, error, &context, bar,
+                               "trailingAnchor", winTrailing, window) ||
+            !RCDuoHUDConstrain(logger, error, &context, bar, "bottomAnchor",
+                               winBottom, window)) return NO;
+        uint64_t barHeightAnchor = 0, barHeightConstraint = 0;
+        if (!RCDuoHUDMessage(logger, error, &context, bar, "heightAnchor", 0,
+                             0, 0, 0, 0, &barHeightAnchor) ||
+            !barHeightAnchor ||
+            !RCDuoHUDPreloadDouble(logger, error, &context,
+                                   offsetBarHeight) ||
+            !RCDuoHUDMessage(logger, error, &context, barHeightAnchor,
+                             "constraintEqualToConstant:", 0, 0, 0, 0, 0,
+                             &barHeightConstraint) || !barHeightConstraint ||
+            !RCDuoHUDMessage(logger, error, &context, window,
+                             "addConstraint:", 1, barHeightConstraint, 0, 0, 0,
+                             NULL)) return NO;
+
+        if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive,
+                RCDuoHUDPhasePauseSeconds, difftimeFn, runLoopFn, runLoopMode,
+                logger, error, @"overlay-phase-2")) return NO;
         if (progress) progress(3);
-        RCLog(logger,
-            @"RC DUO HUD overlay=ON existing=1 window=0x%016llx scanned=%llu",
-            existingWindow, scanned);
-        return YES;
+
+        // ---- phase 3: bottom label ----
+        uint64_t bottomText = 0, bottomLabel = 0, bottomFont = 0;
+        uint64_t barCenterX = 0, barCenterY = 0;
+        if (!RCDuoHUDString(logger, error, &context, stringClass,
+                            offsetBottomText, &bottomText) || !bottomText ||
+            !RCDuoHUDMessage(logger, error, &context, labelClass, "alloc", 0,
+                             0, 0, 0, 0, &bottomLabel) ||
+            !RCDuoHUDMessage(logger, error, &context, bottomLabel, "init", 0,
+                             0, 0, 0, 0, &bottomLabel) || !bottomLabel ||
+            !RCDuoHUDMessage(logger, error, &context, bottomLabel, "setText:",
+                             1, bottomText, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, bottomLabel,
+                             "setTextColor:", 1, white, 0, 0, 0, NULL) ||
+            !RCDuoHUDPreloadDouble(logger, error, &context,
+                                   offsetBottomFont) ||
+            !RCDuoHUDMessage(logger, error, &context, fontClass,
+                             "systemFontOfSize:", 0, 0, 0, 0, 0,
+                             &bottomFont) || !bottomFont ||
+            !RCDuoHUDMessage(logger, error, &context, bottomLabel, "setFont:",
+                             1, bottomFont, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, bottomLabel,
+                             "setTextAlignment:", 1, 1, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, bottomLabel,
+                             "setNumberOfLines:", 1, 1, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, bottomLabel,
+                             "setTranslatesAutoresizingMaskIntoConstraints:",
+                             1, 0, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, bar, "addSubview:", 1,
+                             bottomLabel, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, bar, "centerXAnchor", 0,
+                             0, 0, 0, 0, &barCenterX) || !barCenterX ||
+            !RCDuoHUDMessage(logger, error, &context, bar, "centerYAnchor", 0,
+                             0, 0, 0, 0, &barCenterY) || !barCenterY ||
+            !RCDuoHUDConstrain(logger, error, &context, bottomLabel,
+                               "centerXAnchor", barCenterX, bar) ||
+            !RCDuoHUDConstrain(logger, error, &context, bottomLabel,
+                               "centerYAnchor", barCenterY, bar)) return NO;
+        overlayWindow = window;
     }
 
-    // ---- phase 1: window, tint, tint constraints ----
-    uint64_t app = 0, windows = 0, host = 0, scene = 0, window = 0;
-    if (!RCDuoHUDMessage(logger, error, &context, appClass, "sharedApplication", 0, 0, 0, 0,
-                         0, &app) || !app ||
-        !RCDuoHUDMessage(logger, error, &context, app, "windows", 0, 0, 0, 0, 0,
-                         &windows) || !windows ||
-        !RCDuoHUDMessage(logger, error, &context, windows, "firstObject", 0, 0, 0, 0, 0,
-                         &host) || !host ||
-        !RCDuoHUDMessage(logger, error, &context, host, "windowScene", 0, 0, 0, 0, 0,
-                         &scene) || !scene ||
-        !RCDuoHUDMessage(logger, error, &context, windowClass, "alloc", 0, 0, 0, 0, 0,
-                         &window) ||
-        !RCDuoHUDMessage(logger, error, &context, window, "initWithWindowScene:", 1, scene,
-                         0, 0, 0, &window) || !window) {
-        if (error && !*error) *error = RCError(166,
-            @"HUD overlay window creation failed");
-        return NO;
+    if (!foundExit) {
+        created = YES;
+        uint64_t exitLevelNumber = 0, exitIdentifier = 0, title = 0;
+        uint64_t button = 0;
+        if (!RCDuoHUDMessage(logger, error, &context, windowClass, "alloc", 0,
+                             0, 0, 0, 0, &exitWindow) ||
+            !exitWindow ||
+            !RCDuoHUDMessage(logger, error, &context, exitWindow,
+                             "initWithWindowScene:", 1, scene, 0, 0, 0,
+                             &exitWindow) || !exitWindow ||
+            !RCDuoHUDMessage(logger, error, &context, numberClass,
+                             "numberWithInt:", 1, 1000001, 0, 0, 0,
+                             &exitLevelNumber) || !exitLevelNumber ||
+            !RCDuoHUDMessage(logger, error, &context, exitWindow,
+                             "setValue:forKey:", 2, exitLevelNumber,
+                             keyWindowLevel, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, exitWindow,
+                             "setValue:forKey:", 2, frameValue, keyFrame, 0, 0,
+                             NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, exitWindow,
+                             "setHidden:", 1, 1, 0, 0, 0, NULL) ||
+            !RCDuoHUDString(logger, error, &context, stringClass,
+                            offsetExitIdentifier, &exitIdentifier) ||
+            !exitIdentifier ||
+            !RCDuoHUDMessage(logger, error, &context, exitWindow,
+                             "setAccessibilityIdentifier:", 1, exitIdentifier,
+                             0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, buttonClass,
+                             "buttonWithType:", 1, 0, 0, 0, 0, &button) ||
+            !button ||
+            !RCDuoHUDString(logger, error, &context, stringClass,
+                            offsetExitTitle, &title) || !title ||
+            !RCDuoHUDMessage(logger, error, &context, button,
+                             "setTitle:forState:", 2, title, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, button,
+                             "setTitleColor:forState:", 2, white, 0, 0, 0,
+                             NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, button,
+                             "setBackgroundColor:", 1, red, 0, 0, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, button,
+                             "setValue:forKey:", 2, frameValue, keyFrame, 0, 0,
+                             NULL)) {
+            if (error && !*error) *error = RCError(166,
+                @"EXIT window creation failed");
+            return NO;
+        }
+        uint64_t actionSelector = RCDuoSelector(signer,
+                                                "terminateWithSuccess");
+        if (!actionSelector) {
+            if (error && !*error) *error = RCError(166,
+                @"terminateWithSuccess selector translation failed");
+            return NO;
+        }
+        if (!RCDuoHUDMessage(logger, error, &context, button,
+                             "addTarget:action:forControlEvents:", 3, app,
+                             actionSelector, 64, 0, NULL) ||
+            !RCDuoHUDMessage(logger, error, &context, exitWindow,
+                             "addSubview:", 1, button, 0, 0, 0, NULL)) {
+            if (error && !*error) *error = RCError(166,
+                @"EXIT button wiring failed");
+            return NO;
+        }
     }
-    if (!RCDuoHUDPreloadDouble(logger, error, &context, offsetWindowLevel) ||
-        !RCDuoHUDMessage(logger, error, &context, window, "setWindowLevel:", 0, 0, 0, 0, 0,
-                         NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, window, "setUserInteractionEnabled:", 1, 0,
-                         0, 0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, window, "setHidden:", 1, 1, 0, 0, 0,
-                         NULL)) return NO;
-    uint64_t identifier = 0;
-    if (!RCDuoHUDString(logger, error, &context, stringClass, offsetIdentifier,
-                        &identifier) || !identifier ||
-        !RCDuoHUDMessage(logger, error, &context, window, "setAccessibilityIdentifier:", 1,
-                         identifier, 0, 0, 0, NULL)) return NO;
 
-    uint64_t winLeading = 0, winTrailing = 0, winTop = 0, winBottom = 0;
-    uint64_t winCenterX = 0, winCenterY = 0;
-    if (!RCDuoHUDMessage(logger, error, &context, window, "leadingAnchor", 0, 0, 0, 0, 0,
-                         &winLeading) || !winLeading ||
-        !RCDuoHUDMessage(logger, error, &context, window, "trailingAnchor", 0, 0, 0, 0, 0,
-                         &winTrailing) || !winTrailing ||
-        !RCDuoHUDMessage(logger, error, &context, window, "topAnchor", 0, 0, 0, 0, 0,
-                         &winTop) || !winTop ||
-        !RCDuoHUDMessage(logger, error, &context, window, "bottomAnchor", 0, 0, 0, 0, 0,
-                         &winBottom) || !winBottom ||
-        !RCDuoHUDMessage(logger, error, &context, window, "centerXAnchor", 0, 0, 0, 0, 0,
-                         &winCenterX) || !winCenterX ||
-        !RCDuoHUDMessage(logger, error, &context, window, "centerYAnchor", 0, 0, 0, 0, 0,
-                         &winCenterY) || !winCenterY) return NO;
-
-    uint64_t red = 0, tint = 0;
-    if (!RCDuoHUDMessage(logger, error, &context, colorClass, "redColor", 0, 0, 0, 0, 0,
-                         &red) || !red ||
-        !RCDuoHUDMessage(logger, error, &context, viewClass, "alloc", 0, 0, 0, 0, 0,
-                         &tint) ||
-        !RCDuoHUDMessage(logger, error, &context, tint, "init", 0, 0, 0, 0, 0, &tint) ||
-        !tint ||
-        !RCDuoHUDMessage(logger, error, &context, tint, "setBackgroundColor:", 1, red, 0, 0,
-                         0, NULL) ||
-        !RCDuoHUDPreloadDouble(logger, error, &context, offsetTintAlpha) ||
-        !RCDuoHUDMessage(logger, error, &context, tint, "setAlpha:", 0, 0, 0, 0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, tint,
-                         "setTranslatesAutoresizingMaskIntoConstraints:", 1,
-                         0, 0, 0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, window, "addSubview:", 1, tint, 0, 0, 0,
-                         NULL) ||
-        !RCDuoHUDConstrain(logger, error, &context, tint, "leadingAnchor", winLeading,
-                           window) ||
-        !RCDuoHUDConstrain(logger, error, &context, tint, "trailingAnchor", winTrailing,
-                           window) ||
-        !RCDuoHUDConstrain(logger, error, &context, tint, "topAnchor", winTop, window) ||
-        !RCDuoHUDConstrain(logger, error, &context, tint, "bottomAnchor", winBottom,
-                           window)) return NO;
-
-    if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive,
-            RCDuoHUDPhasePauseSeconds, difftimeFn, runLoopFn, runLoopMode,
-            logger, error, @"hud-phase-1")) return NO;
-    if (progress) progress(2);
-
-    // ---- phase 2: center label, bottom bar, bar constraints ----
-    uint64_t white = 0;
-    if (!RCDuoHUDMessage(logger, error, &context, colorClass, "whiteColor", 0, 0, 0, 0, 0,
-                         &white) || !white) return NO;
-    uint64_t centerText = 0, centerLabel = 0, centerFont = 0;
-    if (!RCDuoHUDString(logger, error, &context, stringClass, offsetCenterText,
-                        &centerText) || !centerText ||
-        !RCDuoHUDMessage(logger, error, &context, labelClass, "alloc", 0, 0, 0, 0, 0,
-                         &centerLabel) ||
-        !RCDuoHUDMessage(logger, error, &context, centerLabel, "init", 0, 0, 0, 0, 0,
-                         &centerLabel) || !centerLabel ||
-        !RCDuoHUDMessage(logger, error, &context, centerLabel, "setText:", 1, centerText, 0,
-                         0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, centerLabel, "setTextColor:", 1, white, 0,
-                         0, 0, NULL) ||
-        !RCDuoHUDPreloadDouble(logger, error, &context, offsetCenterFont) ||
-        !RCDuoHUDMessage(logger, error, &context, fontClass, "boldSystemFontOfSize:", 0, 0,
-                         0, 0, 0, &centerFont) || !centerFont ||
-        !RCDuoHUDMessage(logger, error, &context, centerLabel, "setFont:", 1, centerFont, 0,
-                         0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, centerLabel, "setTextAlignment:", 1, 1, 0,
-                         0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, centerLabel, "setNumberOfLines:", 1, 0, 0,
-                         0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, centerLabel,
-                         "setTranslatesAutoresizingMaskIntoConstraints:", 1,
-                         0, 0, 0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, window, "addSubview:", 1, centerLabel, 0, 0,
-                         0, NULL) ||
-        !RCDuoHUDConstrain(logger, error, &context, centerLabel, "centerXAnchor", winCenterX,
-                           window) ||
-        !RCDuoHUDConstrain(logger, error, &context, centerLabel, "centerYAnchor", winCenterY,
-                           window)) return NO;
-
-    uint64_t black = 0, bar = 0;
-    if (!RCDuoHUDMessage(logger, error, &context, colorClass, "blackColor", 0, 0, 0, 0, 0,
-                         &black) || !black ||
-        !RCDuoHUDMessage(logger, error, &context, viewClass, "alloc", 0, 0, 0, 0, 0,
-                         &bar) ||
-        !RCDuoHUDMessage(logger, error, &context, bar, "init", 0, 0, 0, 0, 0, &bar) ||
-        !bar ||
-        !RCDuoHUDMessage(logger, error, &context, bar, "setBackgroundColor:", 1, black, 0, 0,
-                         0, NULL) ||
-        !RCDuoHUDPreloadDouble(logger, error, &context, offsetBarAlpha) ||
-        !RCDuoHUDMessage(logger, error, &context, bar, "setAlpha:", 0, 0, 0, 0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, bar,
-                         "setTranslatesAutoresizingMaskIntoConstraints:", 1,
-                         0, 0, 0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, window, "addSubview:", 1, bar, 0, 0, 0,
-                         NULL) ||
-        !RCDuoHUDConstrain(logger, error, &context, bar, "leadingAnchor", winLeading,
-                           window) ||
-        !RCDuoHUDConstrain(logger, error, &context, bar, "trailingAnchor", winTrailing,
-                           window) ||
-        !RCDuoHUDConstrain(logger, error, &context, bar, "bottomAnchor", winBottom,
-                           window)) return NO;
-    uint64_t barHeightAnchor = 0, barHeightConstraint = 0;
-    if (!RCDuoHUDMessage(logger, error, &context, bar, "heightAnchor", 0, 0, 0, 0, 0,
-                         &barHeightAnchor) || !barHeightAnchor ||
-        !RCDuoHUDPreloadDouble(logger, error, &context, offsetBarHeight) ||
-        !RCDuoHUDMessage(logger, error, &context, barHeightAnchor,
-                         "constraintEqualToConstant:", 0, 0, 0, 0, 0,
-                         &barHeightConstraint) || !barHeightConstraint ||
-        !RCDuoHUDMessage(logger, error, &context, window, "addConstraint:", 1,
-                         barHeightConstraint, 0, 0, 0, NULL)) return NO;
-
-    if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive,
-            RCDuoHUDPhasePauseSeconds, difftimeFn, runLoopFn, runLoopMode,
-            logger, error, @"hud-phase-2")) return NO;
-    if (progress) progress(3);
-
-    // ---- phase 3: bottom label, check-in, reveal ----
-    uint64_t bottomText = 0, bottomLabel = 0, bottomFont = 0;
-    uint64_t barCenterX = 0, barCenterY = 0;
-    if (!RCDuoHUDString(logger, error, &context, stringClass, offsetBottomText,
-                        &bottomText) || !bottomText ||
-        !RCDuoHUDMessage(logger, error, &context, labelClass, "alloc", 0, 0, 0, 0, 0,
-                         &bottomLabel) ||
-        !RCDuoHUDMessage(logger, error, &context, bottomLabel, "init", 0, 0, 0, 0, 0,
-                         &bottomLabel) || !bottomLabel ||
-        !RCDuoHUDMessage(logger, error, &context, bottomLabel, "setText:", 1, bottomText, 0,
-                         0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, bottomLabel, "setTextColor:", 1, white, 0,
-                         0, 0, NULL) ||
-        !RCDuoHUDPreloadDouble(logger, error, &context, offsetBottomFont) ||
-        !RCDuoHUDMessage(logger, error, &context, fontClass, "systemFontOfSize:", 0, 0, 0,
-                         0, 0, &bottomFont) || !bottomFont ||
-        !RCDuoHUDMessage(logger, error, &context, bottomLabel, "setFont:", 1, bottomFont, 0,
-                         0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, bottomLabel, "setTextAlignment:", 1, 1, 0,
-                         0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, bottomLabel, "setNumberOfLines:", 1, 1, 0,
-                         0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, bottomLabel,
-                         "setTranslatesAutoresizingMaskIntoConstraints:", 1,
-                         0, 0, 0, 0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, bar, "addSubview:", 1, bottomLabel, 0, 0,
-                         0, NULL) ||
-        !RCDuoHUDMessage(logger, error, &context, bar, "centerXAnchor", 0, 0, 0, 0, 0,
-                         &barCenterX) || !barCenterX ||
-        !RCDuoHUDMessage(logger, error, &context, bar, "centerYAnchor", 0, 0, 0, 0, 0,
-                         &barCenterY) || !barCenterY ||
-        !RCDuoHUDConstrain(logger, error, &context, bottomLabel, "centerXAnchor", barCenterX,
-                           bar) ||
-        !RCDuoHUDConstrain(logger, error, &context, bottomLabel, "centerYAnchor", barCenterY,
-                           bar)) return NO;
-
-    if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
-            exceptionPort, pending, pendingActive,
-            RCDuoHUDCheckinPauseSeconds, difftimeFn, runLoopFn, runLoopMode,
-            logger, error, @"hud-checkin")) return NO;
-    if (!RCDuoHUDMessage(logger, error, &context, window, "setHidden:", 1, 0, 0, 0, 0,
-                         NULL)) return NO;
+    if (created) {
+        if (!RCDuoRemotePhasePause(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive,
+                RCDuoHUDCheckinPauseSeconds, difftimeFn, runLoopFn,
+                runLoopMode, logger, error, @"overlay-checkin")) return NO;
+    }
+    if (overlayWindow &&
+        !RCDuoHUDMessage(logger, error, &context, overlayWindow, "setHidden:",
+                         1, 0, 0, 0, 0, NULL)) return NO;
+    if (exitWindow &&
+        !RCDuoHUDMessage(logger, error, &context, exitWindow, "setHidden:", 1,
+                         0, 0, 0, 0, NULL)) return NO;
     RCLog(logger,
-        @"RC DUO HUD overlay=ON window=0x%016llx tint=0x%016llx center=0x%016llx bar=0x%016llx bottom=0x%016llx",
-        window, tint, centerLabel, bar, bottomLabel);
+        @"RC DUO OVERLAY overlay=ON window=0x%016llx exit=0x%016llx created=%d",
+        overlayWindow, exitWindow, created);
     return YES;
 }
 
@@ -3589,12 +3744,12 @@ static BOOL RCRunDuoRemoteCall(RCDuoRemoteOperation operation,
     BOOL overlayPassed = !runOverlay;
     RCDuoThreadState phaseOriginalState = firstException.state;
     if (runOverlay && validReturnTrap && observedPID == springBoardPID) {
-        if (operation == RCDuoRemoteOperationHUDOverlayOn ||
-            operation == RCDuoRemoteOperationHUDOverlayOff) {
+        if (operation == RCDuoRemoteOperationOverlayOn ||
+            operation == RCDuoRemoteOperationOverlayOff) {
             overlayPassed = RCDuoRunHUDOverlay(
                 &pacSigner, targetThread, targetOriginalOptions, exceptionPort,
                 &returnException, &pendingActive,
-                operation == RCDuoRemoteOperationHUDOverlayOn, progress,
+                operation == RCDuoRemoteOperationOverlayOn, progress,
                 logger, &operationError);
         } else {
             overlayPassed = RCDuoRunOverlay(
@@ -3998,11 +4153,11 @@ BOOL krw_duo_getpid(pid_t *remotePID,
                               logger, error);
 }
 
-BOOL krw_duo_hud_overlay(BOOL enable,
+BOOL krw_duo_overlay_control(BOOL enable,
                          void (^progress)(NSInteger),
                          krw_log_block_t logger, NSError **error) {
     return RCRunDuoRemoteCall(
-        enable ? RCDuoRemoteOperationHUDOverlayOn :
-                 RCDuoRemoteOperationHUDOverlayOff,
+        enable ? RCDuoRemoteOperationOverlayOn :
+                 RCDuoRemoteOperationOverlayOff,
         progress, NULL, logger, error);
 }

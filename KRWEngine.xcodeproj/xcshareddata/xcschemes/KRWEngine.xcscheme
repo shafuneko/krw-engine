@@ -14,10 +14,10 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "T0000000000000000000007F"
-               BuildableName = "KnivesHUD.app"
-               BlueprintName = "KnivesHUD"
-               ReferencedContainer = "container:KnivesHUD.xcodeproj">
+               BlueprintIdentifier = "T00000000000000000000084"
+               BuildableName = "KRWEngine.app"
+               BlueprintName = "KRWEngine"
+               ReferencedContainer = "container:KRWEngine.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -44,10 +44,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "T0000000000000000000007F"
-            BuildableName = "KnivesHUD.app"
-            BlueprintName = "KnivesHUD"
-            ReferencedContainer = "container:KnivesHUD.xcodeproj">
+            BlueprintIdentifier = "T00000000000000000000084"
+            BuildableName = "KRWEngine.app"
+            BlueprintName = "KRWEngine"
+            ReferencedContainer = "container:KRWEngine.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -61,10 +61,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "T0000000000000000000007F"
-            BuildableName = "KnivesHUD.app"
-            BlueprintName = "KnivesHUD"
-            ReferencedContainer = "container:KnivesHUD.xcodeproj">
+            BlueprintIdentifier = "T00000000000000000000084"
+            BuildableName = "KRWEngine.app"
+            BlueprintName = "KRWEngine"
+            ReferencedContainer = "container:KRWEngine.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

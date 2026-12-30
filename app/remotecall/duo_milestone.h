@@ -25,13 +25,16 @@ FOUNDATION_EXPORT BOOL krw_duo_getpid(
     krw_log_block_t _Nullable logger,
     NSError **error);
 
-// Creates (enable = YES) or hides (enable = NO) the KnivesHUD SpringBoard
-// overlay: a full-screen translucent red tint, a centered "KnivesHUD" label,
-// and a bottom bar with a label. The overlay window is tagged with
-// accessibilityIdentifier "KnivesHUDOverlay" and stays visible after this app
-// exits, matching the Terminus Demo overlay lifetime. A later call on the same
-// boot finds the tagged window, so ON/OFF are idempotent across launches.
-FOUNDATION_EXPORT BOOL krw_duo_hud_overlay(
+// Creates (enable = YES) or hides (enable = NO) the KRW Engine SpringBoard
+// overlay. The full-screen window is an AXUIPassiveWindow (touch-through on
+// the validated iPhone 18,3 / 27.2.1 setup) with a translucent red tint, a
+// centered "KRW Engine" label, a bottom bar, and a small interactive EXIT
+// window whose button calls [UIApplication sharedApplication]
+// terminateWithSuccess. Windows are tagged with accessibilityIdentifier
+// "KRWEngineOverlay" / "KRWEngineExit" and stay visible after this app exits;
+// a later call on the same boot finds and reuses them, so ON/OFF are
+// idempotent across launches.
+FOUNDATION_EXPORT BOOL krw_duo_overlay_control(
     BOOL enable,
     void (^ _Nullable progress)(NSInteger stage),
     krw_log_block_t _Nullable logger,
