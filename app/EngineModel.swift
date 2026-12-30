@@ -40,7 +40,7 @@ final class EngineModel: ObservableObject {
     init() {
         deviceSummary = KREDeviceSummary()
         exploitSummary = KREExploitSummary()
-        let server = KREMCPServer.sharedServer()
+        let server = KREMCPServer.shared()
         mcpToken = server.token
         mcpEndpoint = server.endpointURL
         refreshLogs()
@@ -226,11 +226,11 @@ final class EngineModel: ObservableObject {
             busyLabel = "mcp"
             workQueue.async { [weak self] in
                 var error: NSString? = nil
-                let ok = KREMCPServer.sharedServer().start(onPort: port, error: &error)
+                let ok = KREMCPServer.shared().start(onPort: port, error: &error)
                 let message = error.map { $0 as String } ?? ""
-                let endpoint = KREMCPServer.sharedServer().endpointURL
-                let token = KREMCPServer.sharedServer().token
-                let running = KREMCPServer.sharedServer().isRunning
+                let endpoint = KREMCPServer.shared().endpointURL
+                let token = KREMCPServer.shared().token
+                let running = KREMCPServer.shared().isRunning
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.busy = false
@@ -242,8 +242,8 @@ final class EngineModel: ObservableObject {
                 }
             }
         } else {
-            KREMCPServer.sharedServer().stop()
-            mcpRunning = KREMCPServer.sharedServer().isRunning
+            KREMCPServer.shared().stop()
+            mcpRunning = KREMCPServer.shared().isRunning
             mcpError = ""
             refreshLogs()
         }
@@ -296,14 +296,14 @@ final class EngineModel: ObservableObject {
             exploitSummary = KREExploitSummary()
             deviceSummary = KREDeviceSummary()
             if !mcpRunning {
-                mcpEndpoint = KREMCPServer.sharedServer().endpointURL
+                mcpEndpoint = KREMCPServer.shared().endpointURL
             }
         }
     }
 
     private func handleBackground() {
         if mcpRunning {
-            KREMCPServer.sharedServer().stop()
+            KREMCPServer.shared().stop()
             mcpRunning = false
         }
         guard krwSessionActive else { return }
