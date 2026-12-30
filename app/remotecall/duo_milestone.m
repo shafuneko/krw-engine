@@ -2605,6 +2605,11 @@ typedef NS_ENUM(NSInteger, RCDuoRemoteOperation) {
     RCDuoRemoteOperationHUDApply = 4,
 };
 
+static BOOL RCRunDuoRemoteCall(RCDuoRemoteOperation operation,
+                               void (^progress)(NSInteger),
+                               pid_t *remotePID, krw_log_block_t logger,
+                               NSError **error);
+
 /*
  * KRW Engine SpringBoard overlay.
  *
