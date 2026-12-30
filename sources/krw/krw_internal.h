@@ -8,6 +8,18 @@ NS_ASSUME_NONNULL_BEGIN
 
 @class KRWContext;
 
+// HOST_VM_INFO64 copyout geometry of the supported iOS 27 kernels (24B156).
+// This is fixed by the target kernel, not by the build SDK: Xcode 26.x SDKs
+// ship an older vm_statistics64_data_t layout, so every host_statistics64
+// buffer uses this explicit word count instead of HOST_VM_INFO64_COUNT.
+enum {
+    KRWHostVMInfo64Count = 0x68,
+    KRWHostVMInfo64Bytes = 0x1a0,
+};
+_Static_assert(KRWHostVMInfo64Count * (int)sizeof(uint32_t) ==
+                   KRWHostVMInfo64Bytes,
+               "HOST_VM_INFO64 word count must cover 0x1a0 bytes");
+
 // The selected pair implements the complete public byte-range primitive. The
 // context owns it until teardown. Each function accesses exactly `size` bytes
 // at the caller-supplied kernel address and preserves neighboring bytes.
