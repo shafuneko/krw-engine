@@ -585,7 +585,7 @@ private struct OverlayView: View {
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
-            Section("SpringBoard overlay") {
+            Section {
                 Toggle(isOn: Binding(
                     get: { model.overlayEnabled },
                     set: { newValue in model.requestOverlay(newValue) }
@@ -608,6 +608,8 @@ private struct OverlayView: View {
                         .font(.footnote)
                         .foregroundColor(.red)
                 }
+            } header: {
+                Text("SpringBoard overlay")
             } footer: {
                 Text("ON installs a full-screen AXUIPassiveWindow in SpringBoard via RemoteCall (windowLevel 1000000 via KVC + NSNumber): translucent red tint, centered “KRW Engine” label, bottom bar, plus a small interactive 80×80 EXIT window whose button calls [UIApplication sharedApplication] terminateWithSuccess (respring). AXUIPassiveWindow is required for touch-through on the validated iOS 27.2.1 device. Overlay is allowed in read-only mode; it only touches SpringBoard windows.")
             }
