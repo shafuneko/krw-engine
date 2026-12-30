@@ -74,7 +74,9 @@ static const uint64_t kDataPA = 0x0000010150000000ULL;
 static const uint64_t kT2VA = 0xfffffdf136000000ULL;
 static const uint64_t kT3VA = 0xfffffdf137000000ULL;
 static const uint64_t kBlockBase = 0x0000010140000000ULL; // 32 MiB aligned
-static const uint64_t kVA = 0x0000001000001234ULL;        // user VA with L1 index 0x10
+// Synthetic VA whose L1 index is 0x10 under the 6-bit mask and 0x0 under the
+// 3-bit mask (bits 41:39 set), used to exercise both mask fallbacks.
+static const uint64_t kVA = 0x0000010000001234ULL;
 static const uint64_t kFakeRoot = 0xfffffdf137140000ULL;  // unmapped root candidate
 
 static void mock_init(Mock *mock) {
