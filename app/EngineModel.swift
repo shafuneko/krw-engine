@@ -638,7 +638,7 @@ final class EngineModel: ObservableObject {
 
     private func candidateRows(limit: Int) -> ([KREScanCandidateRow], Bool) {
         var truncated = ObjCBool(false)
-        let raw: [[String: Any]] = KREScanCandidates(limit, &truncated)
+        let raw: [[String: Any]] = KREScanCandidates(UInt(limit), &truncated)
         let rows: [KREScanCandidateRow] = raw.compactMap { dict in
             guard let number = dict["address"] as? NSNumber else { return nil }
             let addressHex = dict["addressHex"] as? String
